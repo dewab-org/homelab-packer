@@ -1,0 +1,123 @@
+---
+# Post-quantum crypto baseline for the RHEL/Rocky templates (ADR-0004 and
+# homelab.documentation standards/crypto-standard.yml). Live hosts are kept on
+# the same policy by homelab.awx-automations roles/crypto_policy.
+#
+# - EL9: crypto-policy DEFAULT -> DEFAULT:PQ. The PQ module adds the ML-KEM
+#   hybrids (SSH mlkem768x25519-sha256, TLS X25519MLKEM768) and ML-DSA, and
+#   removes nothing.
+# - EL10: DEFAULT already includes them; make sure NO-PQ is not set.
+# - EL8: OpenSSH 8.0 and OpenSSL 1.1.1 have no ML-KEM. Left on DEFAULT
+#   (registered exception in homelab.documentation standards/EXCEPTIONS.md).
+# - All: no new RSA host keys (crypto-standard: rsa deprecated, "no new RSA
+#   keys"). Clones generate Ed25519 and ECDSA only.
+
+- name: Work out this release's crypto-policy modules
+  ansible.builtin.set_fact:
+    crypto_baseline_add: "{{ {'9': ['PQ']}.get(ansible_distribution_major_version, []) }}"
+    crypto_baseline_remove: "{{ {'10': ['NO-PQ']}.get(ansible_distribution_major_version, []) }}"
+    crypto_baseline_pq: "{{ ansible_distribution_major_version in ['9', '10'] }}"
+
+# nss-policy-check (nss-tools) lets update-crypto-policies validate the NSS
+# back-end; without it the check cannot run and only reports an error.
+- name: Install nss-tools so the NSS back-end is validated
+  ansible.builtin.dnf:
+    name: nss-tools
+    state: present
+  when: crypto_baseline_pq
+
+- name: Read the current crypto-policy
+  ansible.builtin.command: update-crypto-policies --show
+  register: crypto_baseline_current
+  changed_when: false
+
+- name: Work out the wanted crypto-policy
+  vars:
+    _parts: "{{ crypto_baseline_current.stdout | trim | split(':') }}"
+  ansible.builtin.set_fact:
+    crypto_baseline_wanted: >-
+      {{ ([_parts[0]] + ((_parts[1:] + crypto_baseline_add)
+         | difference(crypto_baseline_remove) | unique)) | join(':') }}
+
+- name: Set the crypto-policy
+  ansible.builtin.command:
+    argv: [update-crypto-policies, --set, "{{ crypto_baseline_wanted }}"]
+  when: crypto_baseline_current.stdout | trim != crypto_baseline_wanted
+  changed_when: true
+
+- name: Read back the crypto-policy
+  ansible.builtin.command: update-crypto-policies --show
+  register: crypto_baseline_readback
+  changed_when: false
+  failed_when: crypto_baseline_readback.stdout | trim != crypto_baseline_wanted
+
+- name: Read back the OpenSSL hybrid TLS group
+  ansible.builtin.command: grep -E '^Groups' /etc/crypto-policies/back-ends/opensslcnf.config
+  register: crypto_baseline_groups
+  changed_when: false
+  failed_when: "'X25519MLKEM768' not in crypto_baseline_groups.stdout"
+  when: crypto_baseline_pq
+
+# --- SSH host keys: Ed25519 and ECDSA only --------------------------------
+
+# cloud-init generates the clone's host keys on first boot.
+- name: Generate only Ed25519 and ECDSA host keys on clones (cloud-init)
+  ansible.builtin.copy:
+    dest: /etc/cloud/cloud.cfg.d/98-ssh-host-key-types.cfg
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by homelab.packer: no new RSA host keys (ADR-0004).
+      ssh_genkeytypes: [ed25519, ecdsa]
+
+# Read back with cloud-init's own loader and interpreter (its shebang: on
+# EL8 that is platform-python, not the python3 on PATH).
+- name: Read back cloud-init's effective ssh_genkeytypes
+  ansible.builtin.shell: >-
+    "$(sed -n '1s/^#!//p' "$(command -v cloud-init)")" -c
+    "from cloudinit import util;
+    print(sorted(util.read_conf_with_confd('/etc/cloud/cloud.cfg').get('ssh_genkeytypes')))"
+  register: crypto_baseline_genkeytypes
+  changed_when: false
+  failed_when: crypto_baseline_genkeytypes.stdout | trim != "['ecdsa', 'ed25519']"
+
+# sshd-keygen@ would otherwise create a missing RSA key when sshd starts.
+- name: Mask RSA host key generation by sshd-keygen
+  ansible.builtin.systemd:
+    name: sshd-keygen@rsa.service
+    masked: true
+
+# EL9/10 ship every HostKey line commented out (= all default types); list
+# the two we keep so sshd neither offers nor looks for an RSA key.
+- name: Offer only Ed25519 and ECDSA host keys (EL9/EL10 drop-in)
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/40-host-keys.conf
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      # Managed by homelab.packer: no RSA host key (ADR-0004).
+      HostKey /etc/ssh/ssh_host_ed25519_key
+      HostKey /etc/ssh/ssh_host_ecdsa_key
+  when: ansible_distribution_major_version != '8'
+
+# EL8 has no sshd_config.d include; comment the RSA line in the main file.
+- name: Stop offering the RSA host key (EL8 main sshd_config)
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: '^#?HostKey /etc/ssh/ssh_host_rsa_key'
+    line: '#HostKey /etc/ssh/ssh_host_rsa_key'
+    validate: sshd -t -f %s
+  when: ansible_distribution_major_version == '8'
+
+# sshd -T also fails on any config error, the drop-in above included.
+- name: Read back what sshd will use
+  ansible.builtin.command: sshd -T
+  register: crypto_baseline_sshd
+  changed_when: false
+  failed_when: >-
+    (crypto_baseline_sshd.stdout_lines | select('match', '^hostkey .*rsa') | list | length > 0)
+    or (crypto_baseline_pq and
+        'mlkem768x25519-sha256' not in (crypto_baseline_sshd.stdout_lines
+          | select('match', '^kexalgorithms ') | first | default('') | split(' ') | last | split(',')))

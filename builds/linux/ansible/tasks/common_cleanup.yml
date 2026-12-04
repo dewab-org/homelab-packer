@@ -46,6 +46,9 @@
     name: chrony-wait
     enabled: true
 
+- name: Post-quantum crypto-policy and SSH host key types
+  ansible.builtin.import_tasks: crypto_baseline.yml
+
 - name: Find SSH host keys
   ansible.builtin.find:
     paths: /etc/ssh

@@ -148,7 +148,7 @@ def ssh(ip, key_path, user, cmd, timeout=25):
         "ssh", "-i", key_path,
         "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
         "-o", "ConnectTimeout=10", "-o", "PreferredAuthentications=publickey",
-        "-o", "BatchMode=yes",
+        "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
         f"{user}@{ip}", cmd,
     ]
     r = subprocess.run(full, capture_output=True, text=True, timeout=timeout)
@@ -225,6 +225,53 @@ def verify_linux(prox, node, vm_id, clone_name, ip, key_path):
     else:
         log("    CA present")
 
+    fails += verify_crypto_baseline(ip, key_path)
+    return fails
+
+
+# Hybrid KEX the clone must negotiate: ML-KEM where its OpenSSH has it (EL9/10
+# via crypto_baseline.yml, Ubuntu >= 25.04), else sntrup761 (Ubuntu 24.04's
+# OpenSSH 9.6). EL8 has neither and is a registered exception.
+PQ_KEX = "mlkem768x25519-sha256"
+FALLBACK_HYBRID_KEX = "sntrup761x25519-sha512"
+
+
+def verify_crypto_baseline(ip, key_path):
+    """Linux clones: hybrid PQ key exchange and no RSA host key (ADR-0004).
+
+    The KEX is read from the clone's own running sshd over loopback, not from
+    this runner: the runner's OpenSSH (Ubuntu 24.04: 9.6) has no ML-KEM and
+    would negotiate a classical or sntrup hybrid whatever the clone offers.
+    Authentication is expected to fail; the key exchange is logged first.
+    """
+    fails = []
+    probe = (
+        ". /etc/os-release; echo \"OS=$ID ${VERSION_ID%%.*}\"; "
+        "echo \"POLICY=$(update-crypto-policies --show 2>/dev/null)\"; "
+        "ls /etc/ssh/ssh_host_rsa_key >/dev/null 2>&1 && echo RSA_HOSTKEY_PRESENT; "
+        "ssh -Q kex | grep -qx mlkem768x25519-sha256 && echo HAS_MLKEM; "
+        "ssh -Q kex | grep -qx sntrup761x25519-sha512 && echo HAS_SNTRUP; "
+        "ssh -v -o BatchMode=yes -o StrictHostKeyChecking=no "
+        "-o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 nobody@127.0.0.1 true 2>&1 "
+        "| grep -m1 'kex: algorithm:'"
+    )
+    rc, out = ssh(ip, key_path, CIUSER, probe)
+    os_line = next((line for line in out.splitlines() if line.startswith("OS=")), "OS=")
+    os_id, _, major = os_line[3:].partition(" ")
+    if os_id not in ("rhel", "rocky", "ubuntu"):
+        return fails
+    kex = next((line.split("kex: algorithm:")[1].strip()
+                for line in out.splitlines() if "kex: algorithm:" in line), "")
+    policy = next((line[7:] for line in out.splitlines() if line.startswith("POLICY=")), "")
+    if "RSA_HOSTKEY_PRESENT" in out:
+        fails.append("clone generated an RSA host key (template must not: ADR-0004)")
+    expected = (PQ_KEX if "HAS_MLKEM" in out
+                else FALLBACK_HYBRID_KEX if "HAS_SNTRUP" in out else "")
+    if expected and kex != expected:
+        fails.append(f"sshd negotiates '{kex or 'nothing'}', expected {expected} "
+                     f"({os_id} {major}, crypto-policy {policy or 'n/a'})")
+    if not fails:
+        log(f"    crypto OK: policy {policy}, kex {kex}, no RSA host key")
     return fails
 
 
