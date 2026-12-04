@@ -102,6 +102,9 @@
       ansible.builtin.command: update-ca-certificates
       changed_when: true
 
+    - name: SSH algorithms and host key types per the crypto standard
+      ansible.builtin.import_tasks: ../../../ansible/tasks/ssh_crypto_debian.yml
+
     - name: Find SSH host keys
       ansible.builtin.find:
         paths: /etc/ssh

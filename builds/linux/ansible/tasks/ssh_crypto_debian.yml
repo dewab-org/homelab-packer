@@ -1,0 +1,101 @@
+---
+# sshd algorithms for the Ubuntu templates per ADR-0004 and homelab.documentation
+# standards/crypto-standard.yml (ssh:). Live Debian-family hosts get the same
+# lists from homelab.awx-automations roles/ssh_crypto; EL templates use the
+# system crypto-policy instead (crypto_baseline.yml).
+#
+# Each list is intersected with what this OpenSSH supports (ssh -Q), so the
+# names an older sshd does not know are dropped instead of stopping sshd.
+# Ubuntu 24.04 ships OpenSSH 9.6: best hybrid sntrup761 (ML-KEM is 9.9+).
+# Also: no new RSA host keys (Ed25519 and ECDSA only).
+
+- name: Read what this OpenSSH supports
+  ansible.builtin.command:
+    argv: [ssh, -Q, "{{ item }}"]
+  loop: [kex, cipher, mac]
+  register: ssh_crypto_supported
+  changed_when: false
+
+- name: Keep the standard's algorithms this OpenSSH supports, in preference order
+  vars:
+    _want_kex:
+      - mlkem768x25519-sha256
+      - sntrup761x25519-sha512
+      - sntrup761x25519-sha512@openssh.com
+      - curve25519-sha256
+      - curve25519-sha256@libssh.org
+      - ecdh-sha2-nistp384
+      - ecdh-sha2-nistp256
+    _want_ciphers:
+      - aes256-gcm@openssh.com
+      - chacha20-poly1305@openssh.com
+      - aes128-gcm@openssh.com
+      - aes256-ctr
+    _want_macs:
+      - hmac-sha2-512-etm@openssh.com
+      - hmac-sha2-256-etm@openssh.com
+  ansible.builtin.set_fact:
+    ssh_crypto_kex: "{{ _want_kex | select('in', ssh_crypto_supported.results[0].stdout_lines) | list }}"
+    ssh_crypto_ciphers: "{{ _want_ciphers | select('in', ssh_crypto_supported.results[1].stdout_lines) | list }}"
+    ssh_crypto_macs: "{{ _want_macs | select('in', ssh_crypto_supported.results[2].stdout_lines) | list }}"
+
+- name: Require a hybrid KEX
+  ansible.builtin.assert:
+    that: ssh_crypto_kex | select('search', 'mlkem|sntrup') | list | length > 0
+    fail_msg: OpenSSH in this image supports none of the hybrid KEX in the crypto standard
+    quiet: true
+
+# 10-: read before 50-cloud-init.conf; first match wins in sshd.
+- name: Write the sshd crypto and host key drop-in
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/10-crypto.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by homelab.packer (ADR-0004, standards/crypto-standard.yml).
+      KexAlgorithms {{ ssh_crypto_kex | join(',') }}
+      Ciphers {{ ssh_crypto_ciphers | join(',') }}
+      MACs {{ ssh_crypto_macs | join(',') }}
+      # No RSA host key.
+      HostKey /etc/ssh/ssh_host_ed25519_key
+      HostKey /etc/ssh/ssh_host_ecdsa_key
+
+- name: Generate only Ed25519 and ECDSA host keys on clones (cloud-init)
+  ansible.builtin.copy:
+    dest: /etc/cloud/cloud.cfg.d/98-ssh-host-key-types.cfg
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by homelab.packer: no new RSA host keys (ADR-0004).
+      ssh_genkeytypes: [ed25519, ecdsa]
+
+- name: Read back cloud-init's effective ssh_genkeytypes
+  ansible.builtin.shell: >-
+    "$(sed -n '1s/^#!//p' "$(command -v cloud-init)")" -c
+    "from cloudinit import util;
+    print(sorted(util.read_conf_with_confd('/etc/cloud/cloud.cfg').get('ssh_genkeytypes')))"
+  register: ssh_crypto_genkeytypes
+  changed_when: false
+  failed_when: ssh_crypto_genkeytypes.stdout | trim != "['ecdsa', 'ed25519']"
+
+# Ubuntu 24.04 socket-activates ssh, so /run/sshd (a tmpfs path) only exists
+# once a connection has started sshd; sshd -T refuses to run without it.
+- name: Ensure the sshd privilege separation directory exists
+  ansible.builtin.file:
+    path: /run/sshd
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# sshd -T fails on any config error, the drop-in included.
+- name: Read back what sshd will use
+  ansible.builtin.command: sshd -T
+  register: ssh_crypto_effective
+  changed_when: false
+  failed_when: >-
+    ('kexalgorithms ' ~ (ssh_crypto_kex | join(','))) not in ssh_crypto_effective.stdout_lines
+    or ('macs ' ~ (ssh_crypto_macs | join(','))) not in ssh_crypto_effective.stdout_lines
+    or (ssh_crypto_effective.stdout_lines | select('match', '^hostkey .*rsa') | list | length > 0)
