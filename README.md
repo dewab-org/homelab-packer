@@ -357,6 +357,11 @@ breaks it too), so the Windows allocation is an explicit table:
 | Server 2025 Core | 9401 | 19401 |
 | Server 2025 Desktop Experience | 9403 | 19403 |
 
+This is the VMID allocation, not what exists: **no Windows templates exist
+since 2026-12-04** (9401, 9411, 9413 and the cloud bases 9422/9424 were
+deleted rather than rebuilt for HomeLab Root CA 2). The next build of a
+workflow recreates its template with the current CA bundle.
+
 The scratch column is `build.py`'s doing, for every build family: a new
 template is built at `vm_id + 10000`, clone-booted, and only then swapped onto
 the live VMID (a full clone back, so the VMID that `homelab.proxmox` pins never
