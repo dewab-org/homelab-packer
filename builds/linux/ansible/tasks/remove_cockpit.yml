@@ -1,0 +1,50 @@
+---
+# Cockpit is not part of the templates (decided 2026-12-09). The EL cloud
+# images ship it, and on EL10 cockpit.socket listens on 9090 in every clone;
+# clone-verify's nuclei scan found it reachable there. Removing the packages
+# is not enough on its own: the firewalld "cockpit" service definition comes
+# with firewalld, not cockpit, so the default zone would keep 9090 open.
+- name: Find installed Cockpit packages
+  ansible.builtin.command: rpm -qa --qf '%{NAME}\n' 'cockpit*'  # noqa: command-instead-of-module
+  register: cockpit_packages
+  changed_when: false
+
+- name: Remove Cockpit
+  ansible.builtin.dnf:
+    name: "{{ cockpit_packages.stdout_lines }}"
+    state: absent
+  when: cockpit_packages.stdout_lines | length > 0
+
+- name: Close the cockpit service in every firewalld zone
+  ansible.builtin.shell: |
+    set -euo pipefail
+    # firewall-cmd while firewalld runs, the offline tool while it does not.
+    # The offline tool spells the zone-scoped removal differently: its
+    # --remove-service is a lokkit option that refuses --zone.
+    if firewall-cmd --state >/dev/null 2>&1; then
+      fw="firewall-cmd --permanent"; rm_opt=--remove-service
+    else
+      fw=firewall-offline-cmd; rm_opt=--remove-service-from-zone
+    fi
+    for z in $($fw --get-zones); do
+      if $fw --zone="$z" --query-service=cockpit >/dev/null 2>&1; then
+        $fw --zone="$z" "$rm_opt=cockpit" >/dev/null
+        echo "removed from $z"
+      fi
+    done
+    if firewall-cmd --state >/dev/null 2>&1; then firewall-cmd --reload >/dev/null; fi
+  args:
+    executable: /bin/bash
+  register: cockpit_firewall
+  changed_when: "'removed from' in cockpit_firewall.stdout"
+
+- name: Verify Cockpit is gone (no package, no zone allows it)
+  ansible.builtin.shell: |
+    set -uo pipefail
+    if firewall-cmd --state >/dev/null 2>&1; then fw="firewall-cmd --permanent"; else fw=firewall-offline-cmd; fi
+    left="$(rpm -qa 'cockpit*')"
+    open="$(for z in $($fw --get-zones); do $fw --zone="$z" --query-service=cockpit >/dev/null 2>&1 && echo "$z"; done)"
+    if [ -n "$left$open" ]; then echo "packages: ${left:-none}; zones allowing cockpit: ${open:-none}"; exit 1; fi
+  args:
+    executable: /bin/bash
+  changed_when: false

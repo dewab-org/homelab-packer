@@ -210,6 +210,8 @@ Checks per clone:
 - the hostname became the clone's name (a template that did not re-arm keeps
   the build hostname)
 - the homelab CA is present in the trust store
+- Linux: Cockpit is absent (no package, no firewalld zone allowing it);
+  `tasks/remove_cockpit.yml` removes it at build time
 - Linux: a **nuclei scan of the running clone** finds nothing at medium or
   above (see below)
 

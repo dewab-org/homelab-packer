@@ -259,6 +259,30 @@ def verify_linux(prox, node, vm_id, clone_name, ip, key_path):
         if not any(f.startswith(("first-boot", "sshd")) for f in fails):
             log("    first-boot hardening OK (no build account, root login off)")
 
+    # Cockpit is not part of the templates (tasks/common_cleanup.yml removes it,
+    # decided 2026-12-09): no package, and no firewalld zone allowing 9090.
+    cockpit = (
+        "rpm -qa 'cockpit*' 2>/dev/null | sed 's/^/PKG /'; "
+        "dpkg-query -W -f='${Package} ${db:Status-Status}\\n' 'cockpit*' 2>/dev/null "
+        "| awk '$2==\"installed\"{print \"PKG \" $1}'; "
+        "if command -v firewall-cmd >/dev/null 2>&1; then "
+        "for z in $(sudo -n firewall-cmd --permanent --get-zones); do "
+        "sudo -n firewall-cmd --permanent --zone=$z --query-service=cockpit >/dev/null 2>&1 "
+        "&& echo \"ZONE $z\"; done; fi; echo COCKPIT_CHECKED"
+    )
+    rc, out = ssh(ip, key_path, CIUSER, cockpit, timeout=60)
+    if "COCKPIT_CHECKED" not in out:
+        fails.append(f"could not check for Cockpit: {out[:120]}")
+    else:
+        pkgs = [line[4:] for line in out.splitlines() if line.startswith("PKG ")]
+        zones = [line[5:] for line in out.splitlines() if line.startswith("ZONE ")]
+        if pkgs:
+            fails.append(f"Cockpit is installed: {', '.join(pkgs)}")
+        if zones:
+            fails.append(f"firewalld still allows the cockpit service (9090) in: {', '.join(zones)}")
+        if not pkgs and not zones:
+            log("    Cockpit absent (no package, no zone allows it)")
+
     fails += verify_crypto_baseline(ip, key_path)
     return fails
 
