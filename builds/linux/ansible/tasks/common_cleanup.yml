@@ -127,3 +127,80 @@
   ansible.builtin.file:
     path: /etc/udev/rules.d/70-persistent-net.rules
     state: absent
+
+# The build account ({{ ansible_user }}: wheel, NOPASSWD sudoers file, a
+# password) and the kickstart's 90-packer.conf (PermitRootLogin yes) are
+# needed while Packer builds, so they cannot go before the template is sealed.
+# A one-shot unit removes them at each clone's first boot instead. The SCAP
+# audit found both on all four DMZ nodes (homelab.documentation
+# standards/scap-recommendations-2026-12.md, items 2 and 15).
+- name: Install the first-boot hardening script
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/homelab-firstboot-hardening
+    owner: root
+    group: root
+    mode: "0700"
+    content: |
+      #!/bin/sh
+      # Installed by homelab.packer (tasks/common_cleanup.yml). Runs once, at a
+      # clone's first boot, before sshd starts.
+      set -eu
+      BUILD_USER='{{ ansible_user }}'
+      D=/etc/ssh/sshd_config.d
+      if id "$BUILD_USER" >/dev/null 2>&1; then
+        userdel -r "$BUILD_USER" 2>/dev/null || userdel "$BUILD_USER"
+      fi
+      rm -f "/etc/sudoers.d/$BUILD_USER"
+      # Replace, never just delete, the build's drop-in: password logins stay
+      # on (decided 2026-12-04) and cloud images' 50-cloud-init.conf would
+      # otherwise be the only word on it. Root login goes off.
+      if [ -e "$D/90-packer.conf" ]; then
+        printf '%s\n' \
+          '# Written at first boot by homelab-firstboot-hardening (homelab.packer).' \
+          'PasswordAuthentication yes' \
+          'PermitRootLogin no' > "$D/90-homelab.conf"
+        chmod 0600 "$D/90-homelab.conf"
+        mv "$D/90-packer.conf" /root/90-packer.conf.removed
+        if ! sshd -t; then
+          mv /root/90-packer.conf.removed "$D/90-packer.conf"
+          rm -f "$D/90-homelab.conf"
+          logger -t homelab-firstboot "sshd rejected 90-homelab.conf; kept 90-packer.conf"
+          exit 1
+        fi
+      fi
+      if id "$BUILD_USER" >/dev/null 2>&1 || [ -e "/etc/sudoers.d/$BUILD_USER" ]; then
+        logger -t homelab-firstboot "build account $BUILD_USER is still present"
+        exit 1
+      fi
+      touch /var/lib/homelab-firstboot-hardening.done
+      logger -t homelab-firstboot "removed build account $BUILD_USER and 90-packer.conf"
+
+- name: Install the first-boot hardening unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/homelab-firstboot-hardening.service
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Installed by homelab.packer (tasks/common_cleanup.yml).
+      [Unit]
+      Description=Remove the Packer build account and its sshd drop-in (first boot)
+      ConditionPathExists=!/var/lib/homelab-firstboot-hardening.done
+      After=cloud-init-local.service
+      Before=sshd.service cloud-init.service
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/homelab-firstboot-hardening
+      RemainAfterExit=yes
+
+      [Install]
+      WantedBy=multi-user.target
+
+# Enabled, not started: starting it here would delete the account Packer is
+# connected as.
+- name: Enable the first-boot hardening unit
+  ansible.builtin.systemd:
+    name: homelab-firstboot-hardening.service
+    enabled: true
+    daemon_reload: true
