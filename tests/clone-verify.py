@@ -42,6 +42,7 @@ if __name__ == "__main__":
 
 import argparse
 import base64
+import re
 import subprocess
 import tempfile
 import time
@@ -260,6 +261,7 @@ def verify_linux(prox, node, vm_id, clone_name, ip, key_path):
             log("    first-boot hardening OK (no build account, root login off)")
 
     fails += verify_package_policy(ip, key_path)
+    fails += verify_scap_baseline(ip, key_path)
     fails += verify_crypto_baseline(ip, key_path)
     return fails
 
@@ -327,6 +329,72 @@ def verify_package_policy(ip, key_path):
     if not fails:
         log(f"    package policy OK: {len(unwanted)} unwanted absent, {len(required)} required present, "
             "rpcbind and cockpit closed")
+    return fails
+
+
+def verify_scap_baseline(ip, key_path):
+    """EL9/10 clones: the SCAP baseline is in force, not just recorded.
+
+    The template build writes /etc/homelab-scap-template.json after a clean scan
+    (builds/linux/ansible/tasks/scap_baseline.yml). A file proves nothing about
+    the system, so the effects are read from the clone itself: kernel settings,
+    the /dev/shm mount, PAM lockout, the loopback firewall rules. EL8 and Ubuntu
+    have no SCAP content yet; that is logged, not skipped quietly.
+    """
+    fails = []
+    probe = (
+        ". /etc/os-release; echo \"OS=$ID ${VERSION_ID%%.*}\"; "
+        "echo \"STAMP=$(cat /etc/homelab-scap-template.json 2>/dev/null | tr -d '\\n ')\"; "
+        "echo \"SYSCTL=$(sysctl -n net.ipv4.conf.all.accept_redirects net.ipv4.tcp_syncookies kernel.randomize_va_space "
+        "kernel.yama.ptrace_scope | tr '\\n' ' ')\"; "
+        "echo \"SHM=$(findmnt -no OPTIONS /dev/shm)\"; "
+        "echo \"FAILLOCK=$(grep -c pam_faillock.so /etc/pam.d/system-auth /etc/pam.d/password-auth | tr '\\n' ' ')\"; "
+        "echo \"SCANNER=$(rpm -q openscap-scanner scap-security-guide 2>&1 | grep -vc 'is not installed')\"; "
+        "if systemctl is-active firewalld >/dev/null 2>&1; then "
+        "echo \"LO=$(sudo -n firewall-cmd --zone=trusted --query-interface=lo)\"; fi; echo SCAP_CHECKED"
+    )
+    rc, out = ssh(ip, key_path, CIUSER, probe, timeout=60)
+    if "SCAP_CHECKED" not in out:
+        return [f"could not check the SCAP baseline: {out[:120]}"]
+    kv = dict(line.split("=", 1) for line in out.splitlines() if "=" in line and line.split("=", 1)[0].isupper())
+    os_id, _, major = kv.get("OS", "").partition(" ")
+    if os_id not in ("rocky", "rhel") or major not in ("9", "10"):
+        log(f"    SCAP baseline: NOT COVERED on {kv.get('OS', '?')} (no SSG tailoring yet); nothing checked")
+        return fails
+    import json
+    try:
+        stamp = json.loads(kv.get("STAMP", ""))
+    except ValueError:
+        return ["no SCAP result in the template (/etc/homelab-scap-template.json): the build did not scan it"]
+    try:  # the build writes them through Jinja, which makes them strings
+        stamp["pass"], stamp["fail"] = int(stamp.get("pass", 0)), int(stamp.get("fail", -1))
+    except (TypeError, ValueError):
+        return [f"the template's SCAP result has no pass/fail counts: {stamp}"]
+    if stamp.get("profile") != "homelab_template":
+        fails.append(f"the template was scanned with {stamp.get('profile')}, not homelab_template")
+    if stamp.get("pass", 0) <= 0:
+        fails.append("the template's SCAP scan evaluated no passing rules")
+    if stamp.get("fail", -1) != len(stamp.get("open_decisions", [])):
+        fails.append(f"the template's scan failed {stamp.get('fail')} rules, {len(stamp.get('open_decisions', []))} of them recorded")
+    sysctl = kv.get("SYSCTL", "").split()
+    if sysctl != ["0", "1", "2", "1"]:
+        fails.append(f"kernel settings are not the baseline (accept_redirects, syncookies, ASLR, ptrace_scope): {sysctl}")
+    shm = kv.get("SHM", "").split(",")
+    if not {"nodev", "nosuid", "noexec"} <= set(shm):
+        fails.append(f"/dev/shm is not nodev,nosuid,noexec: {kv.get('SHM')}")
+    if "0" in [x.rsplit(":", 1)[-1] for x in kv.get("FAILLOCK", "").split()]:
+        fails.append(f"pam_faillock is missing from the PAM stack: {kv.get('FAILLOCK')}")
+    if "LO" in kv and kv["LO"] != "yes":
+        fails.append("firewalld does not have lo in the trusted zone")
+    if kv.get("SCANNER", "0") != "0":
+        fails.append("the SCAP scanner is still installed in the template")
+    pin = str(stamp.get("roles_pin", ""))
+    if not re.fullmatch(r"[0-9a-f]{40}", pin):
+        log(f"    WARNING: the template was hardened by roles that were not the pinned commit ({pin or 'unrecorded'}): "
+            "a local development build, not one to promote")
+    if not fails:
+        log(f"    SCAP baseline OK: {stamp.get('pass')} pass, {stamp.get('fail')} fail "
+            f"(open decisions: {', '.join(stamp.get('open_decisions', [])) or 'none'}); roles {str(stamp.get('roles_pin'))[:12]}")
     return fails
 
 

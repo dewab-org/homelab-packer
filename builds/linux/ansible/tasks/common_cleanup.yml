@@ -52,6 +52,13 @@
 - name: Remove what the templates do not ship (Cockpit, Insights, desktop helpers)
   ansible.builtin.import_tasks: remove_unneeded.yml
 
+# The SCAP baseline (ADR-0010): harden the template with the same role the
+# running hosts use, scan it, and fail the build on anything unexpected. Before
+# the host keys go (sshd -t needs one) and while cloud-init is still to be
+# re-armed below, which also clears whatever the scan wrote to the logs.
+- name: Apply and prove the SCAP baseline
+  ansible.builtin.import_tasks: scap_baseline.yml
+
 - name: Find SSH host keys
   ansible.builtin.find:
     paths: /etc/ssh

@@ -218,8 +218,39 @@ Checks per clone:
   `builds/linux/ansible/tasks/remove_unneeded.yml` (EL) and
   `remove_unneeded_debian.yml` (Ubuntu), which remove them at build time;
   clone-verify reads the same files
+- EL9/10: the **SCAP baseline is in force** on the clone: kernel settings,
+  `/dev/shm` mount options, PAM lockout and the loopback firewall rules read
+  from the clone itself, plus the build's own scan result
+  (`/etc/homelab-scap-template.json`). EL8 and Ubuntu have no SCAP content
+  yet; clone-verify logs "NOT COVERED" for them
 - Linux: a **nuclei scan of the running clone** finds nothing at medium or
   above (see below)
+
+### SCAP baseline in the build (EL9/10)
+
+`builds/linux/ansible/tasks/scap_baseline.yml`, imported late in
+`common_cleanup.yml`, applies the `scap_remediate` role and then audits with
+the `scap_baseline` role (profile `homelab_template`, from
+`homelab.documentation` `standards/scap-baseline.yml`). The build **fails** if
+anything fails outside `scap_template_known_open` (the open decisions: AIDE,
+journald persistence, rsyslog modes, `/tmp` partition), or if the scan has
+errors or unchecked rules. The HTML report is kept as a CI artifact
+(`scap-reports-*`). The scanner is removed afterwards; the template ships a
+`/etc/homelab-scap-template.json` that clone-verify reads.
+
+The roles are **not in this repo**: `build.py` fetches them from
+`homelab.awx-automations` at the commit pinned in `awx-automations-roles.yml`
+(`scap_roles.py`), so a template and a running host are hardened by the same
+code. In a build the role leaves out `AllowUsers` (a clone's users come from
+cloud-init) and the role-dependent sysctls (forwarding, rp_filter, accept_ra);
+the deployed host's own run sets those.
+
+- **CI** reads a read-only deploy key from Vault (`secret/packer`
+  `AWX_AUTOMATIONS_DEPLOY_KEY`) into a file, never an env var.
+- **Local builds** use your own GitHub SSH access.
+- **Moving the pin:** merge the awx-automations change, then set `ref` to the
+  merge commit. `AWX_AUTOMATIONS_DIR=<checkout>` copies from a local checkout
+  instead (development only, and it says so).
 
 ### Nuclei scan of the clone
 

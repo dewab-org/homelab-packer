@@ -484,6 +484,15 @@ def scan_clone(ip: str, ssh_fn, label: str) -> list[str]:
         results = []
         exempted = exempt_scanner(ssh_fn)
         try:
+            # The throttle check covers the scan itself, from here. The port
+            # probes above open bare connections before the exemption exists;
+            # a sshd at LogLevel VERBOSE (the CIS setting) logs a 1 s penalty
+            # for each, which says nothing about whether the scan was throttled.
+            rc, nowr = ssh_fn("echo \"NOW=$(date +%s)\"")
+            now_m = re.search(r"^NOW=(\d+)$", nowr, re.M)
+            if rc != 0 or not now_m:
+                raise ScanError(f"could not re-read the clone's clock: {nowr[:160]!r}")
+            clone_now = int(now_m.group(1))
             for kind in ("ssh", "tls", "tcp", "http"):
                 if kind in by_kind:
                     results += run_pass(kind, by_kind[kind], tdir, out_dir, label)

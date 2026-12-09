@@ -1,0 +1,15 @@
+---
+# The Ansible roles the Linux template builds take from homelab.awx-automations,
+# so a template and a running host are hardened by the same code (ADR-0010).
+# build.py fetches them into .ansible/roles at this commit before any build
+# (scap_roles.py). Move `ref` deliberately, after the awx-automations change is
+# merged; a build never follows a branch.
+#
+# CI reads the read-only deploy key from Vault (secret/packer
+# AWX_AUTOMATIONS_DEPLOY_KEY, the workflow writes it to a file); a local build
+# uses your own SSH access to GitHub.
+repo: git@github.com:dewab-org/homelab.awx-automations.git
+ref: 570ac9a695c6a515c86749ef51f1716a1dfaea11
+roles:
+  - scap_remediate
+  - scap_baseline
