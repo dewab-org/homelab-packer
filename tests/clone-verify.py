@@ -225,6 +225,24 @@ def verify_linux(prox, node, vm_id, clone_name, ip, key_path):
     else:
         log("    CA present")
 
+    # EL templates: the first-boot unit (tasks/common_cleanup.yml) must have
+    # removed the build account and replaced 90-packer.conf before sshd came up.
+    firstboot = (
+        "[ -e /etc/redhat-release ] || { echo NOT_EL; exit 0; }; "
+        "[ -e /var/lib/homelab-firstboot-hardening.done ] && echo FB_DONE; "
+        "sudo -n sshd -T 2>/dev/null | grep -E '^(permitrootlogin|passwordauthentication) '"
+    )
+    rc, out = ssh(ip, key_path, CIUSER, firstboot)
+    if "NOT_EL" not in out:
+        if "FB_DONE" not in out:
+            fails.append("first-boot hardening did not run (build account may remain)")
+        if "permitrootlogin no" not in out:
+            fails.append("sshd still permits root login")
+        if "passwordauthentication yes" not in out:
+            fails.append("sshd password logins are off (must stay on)")
+        if not any(f.startswith(("first-boot", "sshd")) for f in fails):
+            log("    first-boot hardening OK (no build account, root login off)")
+
     fails += verify_crypto_baseline(ip, key_path)
     return fails
 

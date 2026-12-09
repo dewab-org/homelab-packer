@@ -168,6 +168,16 @@
           exit 1
         fi
       fi
+      # EL8 kickstarts set it in sshd_config itself (no drop-in directory).
+      if grep -q '^PermitRootLogin yes$' /etc/ssh/sshd_config; then
+        cp -p /etc/ssh/sshd_config /root/sshd_config.firstboot
+        sed -i 's/^PermitRootLogin yes$/PermitRootLogin no/' /etc/ssh/sshd_config
+        if ! sshd -t; then
+          cp -p /root/sshd_config.firstboot /etc/ssh/sshd_config
+          logger -t homelab-firstboot "sshd rejected PermitRootLogin no; kept sshd_config"
+          exit 1
+        fi
+      fi
       if id "$BUILD_USER" >/dev/null 2>&1 || [ -e "/etc/sudoers.d/$BUILD_USER" ]; then
         logger -t homelab-firstboot "build account $BUILD_USER is still present"
         exit 1
