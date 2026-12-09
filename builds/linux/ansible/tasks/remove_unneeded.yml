@@ -1,0 +1,130 @@
+---
+# What the EL templates do not ship (decided by Daniel, 2026-12-09). Found by
+# booting a clone of every template and listing packages, enabled units and
+# listeners; each entry is something a VM cannot use, a desktop helper, or a
+# service that contacts a vendor on its own. Shared by the cloud and ISO
+# builds (common_cleanup.yml); clone-verify fails a clone that still has any.
+#
+# Kept on purpose: autofs (IdM home directories), nfs-utils, tuned (virtual-
+# guest profile), sos (Red Hat support cases), linux-firmware (the kernel
+# package requires it), fwupd (it ships dbxtool, which shim-x64 requires on
+# EL9/10, so dnf refuses to remove it; only its refresh timer is disabled).
+- name: Set what the templates do not ship
+  ansible.builtin.set_fact:
+    template_unwanted_packages:
+      # Cockpit: on EL10 cockpit.socket listened on 9090 in every clone
+      # (clone-verify's nuclei scan found it). subscription-manager-cockpit
+      # is its RHEL plug-in.
+      - "cockpit*"
+      - subscription-manager-cockpit
+      # Red Hat Insights and remote host configuration: contact Red Hat from a
+      # registered host (insights-client-boot.service was enabled), and rhc
+      # lets Red Hat's cloud run playbooks on it.
+      - insights-client
+      - rhc
+      - rhc-worker-playbook
+      - yggdrasil
+      # Hardware and desktop helpers a server VM does not have a use for.
+      - bluez                   # bluetooth.service was enabled (CIS L1)
+      - setroubleshoot-server   # CIS L1: not installed
+      - setroubleshoot-plugins
+      - udisks2
+      - PackageKit
+      - kexec-tools             # only serves kdump, which the build disables
+    # Must still be installed afterwards: dnf removes whatever depends on a
+    # removed package, so a dependency nobody expected cannot take these with it.
+    template_required_packages:
+      - autofs
+      - cloud-init
+      - firewalld
+      - ipa-client
+      - nfs-utils
+      - NetworkManager
+      - openssh-server
+      - qemu-guest-agent
+      - sssd
+    # Disabled, not removed: rpcbind stays installed for NFSv3, which starts
+    # it on demand (rpc-statd requires it); nothing needs it listening on 111
+    # from boot. The md RAID monitors have no arrays to watch in a VM.
+    template_disabled_units:
+      - rpcbind.socket
+      - rpcbind.service
+      - mdmonitor.service
+      - raid-check.timer
+      - fwupd-refresh.timer     # polls the vendor firmware service (LVFS)
+
+- name: Find installed packages the templates do not ship
+  ansible.builtin.command:  # noqa: command-instead-of-module
+    argv: "{{ ['rpm', '-qa', '--qf', '%{NAME}\\n'] + template_unwanted_packages }}"
+  register: template_unwanted_found
+  changed_when: false
+
+- name: Remove packages the templates do not ship
+  ansible.builtin.dnf:
+    name: "{{ template_unwanted_found.stdout_lines }}"
+    state: absent
+  when: template_unwanted_found.stdout_lines | length > 0
+
+- name: Disable units the templates do not start
+  ansible.builtin.shell: |
+    set -euo pipefail
+    for u in {{ template_disabled_units | join(' ') }}; do
+      systemctl cat "$u" >/dev/null 2>&1 || continue
+      if [ "$(systemctl is-enabled "$u" 2>/dev/null || true)" = enabled ]; then
+        systemctl disable "$u" >/dev/null 2>&1
+        echo "disabled $u"
+      fi
+    done
+  args:
+    executable: /bin/bash
+  register: template_units
+  changed_when: "'disabled' in template_units.stdout"
+
+# Removing the packages does not close 9090: the firewalld "cockpit" service
+# definition comes with firewalld, so every zone that allowed it still would.
+- name: Close the cockpit service in every firewalld zone
+  ansible.builtin.shell: |
+    set -euo pipefail
+    # firewall-cmd while firewalld runs, the offline tool while it does not.
+    # The offline tool spells the zone-scoped removal differently: its
+    # --remove-service is a lokkit option that refuses --zone.
+    if firewall-cmd --state >/dev/null 2>&1; then
+      fw="firewall-cmd --permanent"; rm_opt=--remove-service
+    else
+      fw=firewall-offline-cmd; rm_opt=--remove-service-from-zone
+    fi
+    for z in $($fw --get-zones); do
+      if $fw --zone="$z" --query-service=cockpit >/dev/null 2>&1; then
+        $fw --zone="$z" "$rm_opt=cockpit" >/dev/null
+        echo "removed from $z"
+      fi
+    done
+    if firewall-cmd --state >/dev/null 2>&1; then firewall-cmd --reload >/dev/null; fi
+  args:
+    executable: /bin/bash
+  register: cockpit_firewall
+  changed_when: "'removed from' in cockpit_firewall.stdout"
+
+- name: Verify the template ships what it should and nothing it should not
+  ansible.builtin.shell: |
+    set -uo pipefail
+    bad=""
+    left="$(rpm -qa --qf '%{NAME} ' {{ template_unwanted_packages | map('quote') | join(' ') }})"
+    [ -z "$left" ] || bad="$bad still installed: $left;"
+    required="{{ template_required_packages | join(' ') }}"
+    # RHEL: the build unregisters from RHSM after this, so it must survive.
+    rpm -q redhat-release >/dev/null 2>&1 && required="$required subscription-manager"
+    for p in $required; do
+      rpm -q "$p" >/dev/null 2>&1 || bad="$bad required package gone: $p;"
+    done
+    for u in {{ template_disabled_units | join(' ') }}; do
+      [ "$(systemctl is-enabled "$u" 2>/dev/null || true)" = enabled ] && bad="$bad still enabled: $u;"
+    done
+    if firewall-cmd --state >/dev/null 2>&1; then fw="firewall-cmd --permanent"; else fw=firewall-offline-cmd; fi
+    for z in $($fw --get-zones); do
+      $fw --zone="$z" --query-service=cockpit >/dev/null 2>&1 && bad="$bad zone $z allows cockpit;"
+    done
+    if [ -n "$bad" ]; then echo "$bad"; exit 1; fi
+  args:
+    executable: /bin/bash
+  changed_when: false

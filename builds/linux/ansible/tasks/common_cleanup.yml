@@ -49,8 +49,8 @@
 - name: Post-quantum crypto-policy and SSH host key types
   ansible.builtin.import_tasks: crypto_baseline.yml
 
-- name: Remove Cockpit (web console) and close its firewall service
-  ansible.builtin.import_tasks: remove_cockpit.yml
+- name: Remove what the templates do not ship (Cockpit, Insights, desktop helpers)
+  ansible.builtin.import_tasks: remove_unneeded.yml
 
 - name: Find SSH host keys
   ansible.builtin.find:

@@ -259,31 +259,74 @@ def verify_linux(prox, node, vm_id, clone_name, ip, key_path):
         if not any(f.startswith(("first-boot", "sshd")) for f in fails):
             log("    first-boot hardening OK (no build account, root login off)")
 
-    # Cockpit is not part of the templates (tasks/common_cleanup.yml removes it,
-    # decided 2026-12-09): no package, and no firewalld zone allowing 9090.
-    cockpit = (
-        "rpm -qa 'cockpit*' 2>/dev/null | sed 's/^/PKG /'; "
-        "dpkg-query -W -f='${Package} ${db:Status-Status}\\n' 'cockpit*' 2>/dev/null "
-        "| awk '$2==\"installed\"{print \"PKG \" $1}'; "
+    fails += verify_package_policy(ip, key_path)
+    fails += verify_crypto_baseline(ip, key_path)
+    return fails
+
+
+# What the templates must not ship, and what must survive the removal. Read
+# from the build's own task files so the build and this check cannot drift.
+POLICY_TASKS = {
+    "el": Path(__file__).resolve().parents[1] / "builds/linux/ansible/tasks/remove_unneeded.yml",
+    "debian": Path(__file__).resolve().parents[1] / "builds/linux/ansible/tasks/remove_unneeded_debian.yml",
+}
+
+
+def package_policy(family):
+    import yaml
+    tasks = yaml.safe_load(POLICY_TASKS[family].read_text())
+    facts = next(t["ansible.builtin.set_fact"] for t in tasks if "ansible.builtin.set_fact" in t)
+    return (facts["template_unwanted_packages"], facts["template_required_packages"],
+            facts["template_disabled_units"])
+
+
+def verify_package_policy(ip, key_path):
+    """Linux clones: unwanted packages gone, required ones kept, units disabled,
+    nothing on rpcbind's port, and no firewalld zone allowing cockpit (9090)."""
+    fails = []
+    rc, out = ssh(ip, key_path, CIUSER, "[ -e /etc/redhat-release ] && echo FAMILY=el || echo FAMILY=debian")
+    family = "el" if "FAMILY=el" in out else "debian"
+    unwanted, required, units = package_policy(family)
+    q = " ".join(f"'{p}'" for p in unwanted + required)
+    if family == "el":
+        listing = f"rpm -qa --qf 'PKG %{{NAME}}\\n' {q}"
+    else:
+        listing = (f"dpkg-query -W -f='${{Package}} ${{db:Status-Status}}\\n' {q} 2>/dev/null "
+                   "| awk '$2==\"installed\"{print \"PKG \" $1}'")
+    probe = (
+        f"{listing}; "
+        + "".join(f"echo \"UNIT {u} $(systemctl is-enabled {u} 2>/dev/null || true)\"; " for u in units)
+        + "sudo -n ss -Htuln | awk '{print \"LISTEN \" $5}'; "
         "if command -v firewall-cmd >/dev/null 2>&1; then "
         "for z in $(sudo -n firewall-cmd --permanent --get-zones); do "
         "sudo -n firewall-cmd --permanent --zone=$z --query-service=cockpit >/dev/null 2>&1 "
-        "&& echo \"ZONE $z\"; done; fi; echo COCKPIT_CHECKED"
+        "&& echo \"ZONE $z\"; done; fi; echo POLICY_CHECKED"
     )
-    rc, out = ssh(ip, key_path, CIUSER, cockpit, timeout=60)
-    if "COCKPIT_CHECKED" not in out:
-        fails.append(f"could not check for Cockpit: {out[:120]}")
-    else:
-        pkgs = [line[4:] for line in out.splitlines() if line.startswith("PKG ")]
-        zones = [line[5:] for line in out.splitlines() if line.startswith("ZONE ")]
-        if pkgs:
-            fails.append(f"Cockpit is installed: {', '.join(pkgs)}")
-        if zones:
-            fails.append(f"firewalld still allows the cockpit service (9090) in: {', '.join(zones)}")
-        if not pkgs and not zones:
-            log("    Cockpit absent (no package, no zone allows it)")
-
-    fails += verify_crypto_baseline(ip, key_path)
+    rc, out = ssh(ip, key_path, CIUSER, probe, timeout=60)
+    if "POLICY_CHECKED" not in out:
+        return [f"could not check the package policy: {out[:120]}"]
+    import fnmatch
+    have = {line[4:] for line in out.splitlines() if line.startswith("PKG ")}
+    present = sorted(p for p in have if any(fnmatch.fnmatch(p, u) for u in unwanted))
+    missing = sorted(r for r in required if r not in have)
+    enabled = sorted(line.split()[1] for line in out.splitlines()
+                     if line.startswith("UNIT ") and line.split()[-1] == "enabled")
+    rpcbind = sorted({line[7:] for line in out.splitlines()
+                      if line.startswith("LISTEN ") and line.rsplit(":", 1)[-1] == "111"})
+    zones = [line[5:] for line in out.splitlines() if line.startswith("ZONE ")]
+    if present:
+        fails.append(f"packages the templates must not ship are installed: {', '.join(present)}")
+    if missing:
+        fails.append(f"required packages are missing: {', '.join(missing)}")
+    if enabled:
+        fails.append(f"units that must be disabled are enabled: {', '.join(enabled)}")
+    if rpcbind:
+        fails.append(f"something listens on rpcbind's port: {', '.join(rpcbind)}")
+    if zones:
+        fails.append(f"firewalld still allows the cockpit service (9090) in: {', '.join(zones)}")
+    if not fails:
+        log(f"    package policy OK: {len(unwanted)} unwanted absent, {len(required)} required present, "
+            "rpcbind and cockpit closed")
     return fails
 
 

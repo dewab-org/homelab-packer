@@ -210,8 +210,14 @@ Checks per clone:
 - the hostname became the clone's name (a template that did not re-arm keeps
   the build hostname)
 - the homelab CA is present in the trust store
-- Linux: Cockpit is absent (no package, no firewalld zone allowing it);
-  `tasks/remove_cockpit.yml` removes it at build time
+- Linux: the package policy holds. Nothing the templates do not ship is
+  installed (Cockpit, Insights/rhc, bluez, setroubleshoot, snapd, apport,
+  VMware tools and the rest), the packages the build relies on are still
+  there, rpcbind and the md RAID monitors are disabled, nothing listens on
+  111, and no firewalld zone allows cockpit (9090). The lists live in
+  `builds/linux/ansible/tasks/remove_unneeded.yml` (EL) and
+  `remove_unneeded_debian.yml` (Ubuntu), which remove them at build time;
+  clone-verify reads the same files
 - Linux: a **nuclei scan of the running clone** finds nothing at medium or
   above (see below)
 
