@@ -196,8 +196,13 @@
       [Unit]
       Description=Remove the Packer build account and its sshd drop-in (first boot)
       ConditionPathExists=!/var/lib/homelab-firstboot-hardening.done
-      After=cloud-init-local.service
-      Before=sshd.service cloud-init.service
+      # After the host keys exist: the script gates on `sshd -t`, which fails
+      # with "Unable to load host key" before cloud-init (cc_ssh) and
+      # sshd-keygen have run, and the rollback then keeps 90-packer.conf.
+      # cloud-init.service is itself ordered before sshd-keygen, so ordering
+      # this unit before it would be a cycle.
+      After=cloud-init.service sshd-keygen.target
+      Before=sshd.service
 
       [Service]
       Type=oneshot

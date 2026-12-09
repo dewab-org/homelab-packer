@@ -230,16 +230,27 @@ def verify_linux(prox, node, vm_id, clone_name, ip, key_path):
     firstboot = (
         "[ -e /etc/redhat-release ] || { echo NOT_EL; exit 0; }; "
         "[ -e /var/lib/homelab-firstboot-hardening.done ] && echo FB_DONE; "
+        "id packer >/dev/null 2>&1 && echo BUILD_USER_PRESENT; "
+        "sudo -n grep -qx 'PasswordAuthentication yes' /etc/ssh/sshd_config.d/90-homelab.conf "
+        "2>/dev/null && echo DROPIN_PW_YES; "
+        "[ -d /etc/ssh/sshd_config.d ] || echo NO_DROPIN_DIR; "
         "sudo -n sshd -T 2>/dev/null | grep -E '^(permitrootlogin|passwordauthentication) '"
     )
     rc, out = ssh(ip, key_path, CIUSER, firstboot)
     if "NOT_EL" not in out:
         if "FB_DONE" not in out:
-            fails.append("first-boot hardening did not run (build account may remain)")
+            fails.append("first-boot hardening did not run "
+                         f"(journalctl -u homelab-firstboot-hardening); got {out!r}")
+        if "BUILD_USER_PRESENT" in out:
+            fails.append("build account 'packer' still exists")
         if "permitrootlogin no" not in out:
             fails.append("sshd still permits root login")
-        if "passwordauthentication yes" not in out:
-            fails.append("sshd password logins are off (must stay on)")
+        # Our drop-in must keep password logins on (decided 2026-12-04). The
+        # effective value is cloud-init's call: its 50-cloud-init.conf sorts
+        # first and sshd keeps the first value, so a key-only clone like this
+        # one reports "no" whatever we write. EL8 has no drop-in directory.
+        if "NO_DROPIN_DIR" not in out and "DROPIN_PW_YES" not in out:
+            fails.append("90-homelab.conf does not keep PasswordAuthentication yes")
         if not any(f.startswith(("first-boot", "sshd")) for f in fails):
             log("    first-boot hardening OK (no build account, root login off)")
 
