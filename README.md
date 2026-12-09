@@ -210,6 +210,46 @@ Checks per clone:
 - the hostname became the clone's name (a template that did not re-arm keeps
   the build hostname)
 - the homelab CA is present in the trust store
+- Linux: a **nuclei scan of the running clone** finds nothing at medium or
+  above (see below)
+
+### Nuclei scan of the clone
+
+The SCAP/CIS hardening is checked from inside the build; the scan checks what
+a fresh VM from the template actually exposes, from the network.
+`tests/nuclei_scan.py` (called by clone-verify for every Linux clone):
+
+1. reads the clone's own TCP listeners (`ss`) over SSH and probes each from
+   the runner: listening-but-firewalled ports are logged, not scanned;
+2. classifies each reachable port (SSH banner, TLS, HTTP, other) and runs
+   **only that protocol's templates** against it. sshd defends itself against
+   exactly what a scanner does, and a defended sshd makes the SSH templates
+   silently match nothing (identical runs gave 3 matches, 0, or a hang), so:
+   the SSH templates run **one per nuclei process** (nothing in nuclei bounds
+   the connections its network templates open, and a burst trips the CIS
+   `MaxStartups`), and on OpenSSH ≥ 9.8 the scanner's own address is put in
+   `PerSourcePenaltyExemptList` for the scan through a temporary drop-in,
+   read back, and removed afterwards;
+3. proves the scan reached its target: every pass carries a homelab canary
+   template (`tests/nuclei/canary-*.yaml`) that must match, and the clone's
+   sshd journal must show no penalty or `MaxStartups` throttling afterwards;
+4. proves the JavaScript SSH templates could talk to sshd at all: nuclei's
+   SSH client has a short algorithm list, and against an sshd it cannot
+   negotiate with, every one of them "finds nothing". When the upstream
+   `ssh-server-enumeration` probe gets no handshake, the scan records a
+   `homelab-ssh-javascript-blind` result (high, with nuclei's own reason) in
+   place of a clean pass. Ubuntu 24.04 is in that state today (ETM-only MACs)
+   and is an accepted, dated exception.
+
+Findings at `medium`+ fail the clone unless listed in
+`tests/nuclei/accepted-findings.yml` with a reason and a `reviewBy` date
+(expired acceptances fail again). Lower severities are printed only. A missing
+nuclei, an empty template download, a timeout or a missed canary fails the
+run; `CLONE_VERIFY_NUCLEI=skip` is the only way to turn the scan off, and it
+says so in the output. CI installs a pinned, checksummed nuclei and keeps the
+raw JSONL as the `nuclei-results-*` artifact. Locally, install nuclei
+(`brew install nuclei`) or set `NUCLEI_BIN`; it also runs standalone:
+`tests/nuclei_scan.py <ip> --user <user> --key <key>`.
 
 ```sh
 set -a && source .env && set +a
@@ -252,7 +292,7 @@ flowchart TD
     reuse[["_build-test-template.yml<br/>on arc-runner (self-hosted)"]]:::lavender
     b1["ensure base<br/>self-heal if missing / undersized"]:::step
     b2["build.py → packer<br/>retries · purge stranded VM"]:::step
-    b3["clone-verify<br/>login · hostname · sudo · CA"]:::step
+    b3["clone-verify<br/>login · hostname · sudo · CA · nuclei"]:::step
     tpl --> reuse --> b1 --> b2 --> b3
   end
 
@@ -305,7 +345,7 @@ flowchart TD
     wb --> wc --> wo --> wu --> wp --> wt
   end
 
-  cv["clone-verify<br/>clone → cloud-init applies → login + CA → destroy"]:::verify
+  cv["clone-verify<br/>clone → cloud-init applies → login + CA → nuclei scan → destroy"]:::verify
   lt --> cv
   wt --> cv
 

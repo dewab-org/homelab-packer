@@ -1,0 +1,22 @@
+id: homelab-canary-ssh
+
+info:
+  name: Scan canary (SSH server answered)
+  author: homelab
+  severity: info
+  description: >-
+    Matches any SSH identification string. tests/nuclei_scan.py runs it in the
+    same nuclei run as the SSH templates and requires a match, so a pass that
+    lost the target part-way (sshd refusing the scanner) cannot report "no
+    findings".
+  # "ssh": the SSH pass runs with -tags ssh,openssh, which filters this file too.
+  tags: homelab,canary,ssh
+
+tcp:
+  - host:
+      - "{{Hostname}}"
+    read-size: 256
+    matchers:
+      - type: regex
+        regex:
+          - '^SSH-[0-9.]+-'

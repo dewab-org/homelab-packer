@@ -1,0 +1,21 @@
+id: homelab-canary-http
+
+info:
+  name: Scan canary (target answered HTTP)
+  author: homelab
+  severity: info
+  description: >-
+    Matches any HTTP response. tests/nuclei_scan.py runs it in the same nuclei
+    run as the HTTP templates and requires a match, so a pass that reached
+    nothing cannot report "no findings". Same idea as the vuln-scan CronJob's
+    scan-canary (homelab.k8s-workloads/vuln-scan/chart/files).
+  tags: homelab,canary
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/"
+    matchers:
+      - type: dsl
+        dsl:
+          - "status_code > 0"

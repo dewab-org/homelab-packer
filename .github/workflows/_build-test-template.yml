@@ -46,6 +46,12 @@ jobs:
       VAULT_ADDR: ${{ vars.VAULT_ADDR }}
       VAULT_CACERT: /tmp/vault-ca.pem
       PACKER_LOG: "1"
+      # clone-verify's nuclei scan runs twice per job: on the scratch template
+      # inside build.py (gates the promote) and in the Clone-verify step. Job
+      # level so both keep their results and share one template download.
+      # (The runner context is not available here, hence /tmp.)
+      NUCLEI_OUT_DIR: /tmp/nuclei-results
+      NUCLEI_TEMPLATES_DIR: /tmp/nuclei-templates
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -70,6 +76,16 @@ jobs:
           curl -fsSLo /tmp/vault.zip "https://releases.hashicorp.com/vault/${vault_version}/vault_${vault_version}_linux_amd64.zip"
           sudo unzip -o /tmp/vault.zip vault -d /usr/local/bin
           sudo chmod 0755 /usr/local/bin/vault
+          # nuclei, for clone-verify's scan of the booted clone (tests/nuclei_scan.py).
+          # Pinned and checksummed: the sha256 is from the release's own
+          # nuclei_<ver>_checksums.txt. Bump both together.
+          nuclei_version="3.11.1"
+          nuclei_sha256="ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6"
+          curl -fsSLo /tmp/nuclei.zip "https://github.com/projectdiscovery/nuclei/releases/download/v${nuclei_version}/nuclei_${nuclei_version}_linux_amd64.zip"
+          echo "${nuclei_sha256}  /tmp/nuclei.zip" | sha256sum -c -
+          sudo unzip -o /tmp/nuclei.zip nuclei -d /usr/local/bin
+          sudo chmod 0755 /usr/local/bin/nuclei
+          nuclei -version 2>&1 | grep -q "v${nuclei_version}" || { echo "nuclei ${nuclei_version} did not install" >&2; exit 1; }
 
       - name: Write Vault CA certificate
         shell: bash
@@ -193,7 +209,9 @@ jobs:
           ./build.py $arg "${{ inputs.build_dir }}"
 
       - name: Clone-verify template
-        timeout-minutes: 25
+        # 40, was 25: the nuclei scan adds the template download (~1 min) and
+        # one paced pass per exposed service (SSH alone ~1-2 min).
+        timeout-minutes: 40
         shell: bash
         run: |
           set -euo pipefail
@@ -206,6 +224,17 @@ jobs:
           echo "clone-verifying template $vmid"
           # Destroys every clone it makes (try/finally), including on failure.
           python tests/clone-verify.py "$vmid"
+
+      - name: Keep nuclei results
+        # Raw JSONL per pass, every severity, for reading a failure (or a clean
+        # run) after the clone is gone.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuclei-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/nuclei-results/
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Notify Matrix on failure
         # failure() OR cancelled(): a job killed by its timeout-minutes ends as

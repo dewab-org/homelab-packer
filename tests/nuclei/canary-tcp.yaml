@@ -1,0 +1,23 @@
+id: homelab-canary-tcp
+
+info:
+  name: Scan canary (TCP port accepted a connection)
+  author: homelab
+  severity: info
+  description: >-
+    Matches when the port answers a newline with anything at all. Used for
+    ports whose service tests/nuclei_scan.py could not identify; a silent
+    service will not match, which fails the pass loudly rather than calling a
+    port nobody reached "clean".
+  tags: homelab,canary
+
+tcp:
+  - host:
+      - "{{Hostname}}"
+    inputs:
+      - data: "\r\n"
+    read-size: 64
+    matchers:
+      - type: regex
+        regex:
+          - '(?s).+'

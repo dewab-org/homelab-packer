@@ -1,0 +1,18 @@
+id: homelab-canary-tls
+
+info:
+  name: Scan canary (TLS handshake completed)
+  author: homelab
+  severity: info
+  description: >-
+    Matches any completed TLS handshake. tests/nuclei_scan.py runs it in the
+    same nuclei run as the ssl templates and requires a match, so a TLS pass
+    that never completed a handshake cannot report "no findings".
+  tags: homelab,canary,ssl
+
+ssl:
+  - address: "{{Host}}:{{Port}}"
+    matchers:
+      - type: dsl
+        dsl:
+          - "len(tls_version) > 0"

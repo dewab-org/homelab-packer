@@ -1,0 +1,32 @@
+# Nuclei findings on template clones that are deliberate, read by
+# tests/nuclei_scan.py. Only findings at NUCLEI_FAIL_SEVERITY (default medium)
+# or above need an entry; lower ones are printed and never fail.
+#
+# A finding is accepted when its template-id matches and, if given, `os`
+# matches "<ID> <major>" from the clone's /etc/os-release as a regex (e.g.
+# "rhel 8|rocky 8") and `port` matches. Accepted only until reviewBy: after
+# that date the finding fails the clone again, so every acceptance is
+# re-decided rather than forgotten (same rule as the vuln-scan CronJob's
+# acceptedFindings in homelab.k8s-workloads). Keep reasons in step with
+# homelab.documentation/standards/EXCEPTIONS.md and scap-baseline.yml.
+#
+# - templateId: example-template-id
+#   os: "rhel 8|rocky 8"
+#   port: 22
+#   reason: why this is deliberate, and what compensates
+#   reviewBy: "2027-06-01"
+
+# Scanner limitation, not a product weakness: the Ubuntu crypto baseline
+# (10-crypto.conf) offers only ETM MACs, and nuclei's JavaScript SSH client
+# (v3.11.1) offers only hmac-sha2-256 / hmac-sha1 / hmac-sha1-96, so the 17
+# JavaScript SSH templates cannot handshake. Network-level SSH templates still
+# run, and clone-verify's own crypto check covers the KEX. Drop this when a
+# nuclei release adds ETM MACs (re-test with the probe), or replace the gap
+# with ssh-audit.
+- templateId: homelab-ssh-javascript-blind
+  os: "ubuntu 24"
+  port: 22
+  reason: >-
+    nuclei's SSH client has no ETM MAC and the Ubuntu baseline allows only ETM
+    MACs; the JavaScript SSH checks cannot run against it (found 2026-12-09).
+  reviewBy: "2027-03-09"

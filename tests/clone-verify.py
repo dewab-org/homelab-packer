@@ -11,7 +11,9 @@ For each template this:
        * the hostname became the clone's name (proves cloud-init re-armed;
          a template that did not re-arm keeps the build hostname),
        * the homelab CA is present in the trust store,
-  5. destroys the clone — always, even on failure.
+  5. Linux: scans the clone's reachable ports with nuclei (tests/nuclei_scan.py)
+     and fails on findings at medium or above that are not accepted,
+  6. destroys the clone — always, even on failure.
 
 This exists because a template can build "successfully" and still be unusable:
 Linux cloud-init that never re-arms silently skips every per-instance module,
@@ -46,6 +48,9 @@ import time
 import urllib.parse
 
 from proxmoxer import ProxmoxAPI
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # also when loaded via importlib
+import nuclei_scan  # noqa: E402  (tests/nuclei_scan.py)
 
 CIUSER = "citest"
 CIPASS = "ClOneVerify#2026!"          # ephemeral, lives only for the test clone
@@ -402,12 +407,20 @@ def verify_template(prox, node_default, tmpl, storage):
 
         if is_windows:
             fails = verify_windows(prox, node, clone_id, clone_name)
+            log("  nuclei scan not run: no Windows scan pass is defined (Linux clones only)")
         else:
             ip = agent_ipv4(prox, node, clone_id)
             if not ip:
                 return [f"{tmpl} {name}: no IPv4 from guest agent"]
             log(f"  clone IP {ip}")
             fails = verify_linux(prox, node, clone_id, clone_name, ip, key_path)
+            # Nuclei needs the SSH login to list the clone's listeners and read
+            # its sshd log; without it there is nothing to scan from.
+            if not any(f.startswith("SSH login") for f in fails):
+                fails += nuclei_scan.scan_clone(
+                    ip, lambda cmd: ssh(ip, key_path, CIUSER, cmd, timeout=60), clone_name)
+            else:
+                log("  nuclei scan not run: no SSH login to the clone")
 
         return [f"{tmpl} {name}: {f}" for f in fails]
 
