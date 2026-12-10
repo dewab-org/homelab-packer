@@ -52,6 +52,9 @@
     - name: Upgrade all packages at build time (clones ship fully patched)
       ansible.builtin.import_tasks: ../../../ansible/tasks/system_upgrade.yml
 
+    - name: Remove what the template does not ship (snaps, VMware tools, phone-home services)
+      ansible.builtin.import_tasks: ../../../ansible/tasks/remove_unneeded_debian.yml
+
     - name: Symlink fdfind to fd
       ansible.builtin.file:
         src: /usr/bin/fdfind

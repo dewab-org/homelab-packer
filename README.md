@@ -210,6 +210,85 @@ Checks per clone:
 - the hostname became the clone's name (a template that did not re-arm keeps
   the build hostname)
 - the homelab CA is present in the trust store
+- Linux: the package policy holds. Nothing the templates do not ship is
+  installed (Cockpit, Insights/rhc, bluez, setroubleshoot, snapd, apport,
+  VMware tools and the rest), the packages the build relies on are still
+  there, rpcbind and the md RAID monitors are disabled, nothing listens on
+  111, and no firewalld zone allows cockpit (9090). The lists live in
+  `builds/linux/ansible/tasks/remove_unneeded.yml` (EL) and
+  `remove_unneeded_debian.yml` (Ubuntu), which remove them at build time;
+  clone-verify reads the same files
+- EL9/10: the **SCAP baseline is in force** on the clone: kernel settings,
+  `/dev/shm` mount options, PAM lockout and the loopback firewall rules read
+  from the clone itself, plus the build's own scan result
+  (`/etc/homelab-scap-template.json`). EL8 and Ubuntu have no SCAP content
+  yet; clone-verify logs "NOT COVERED" for them
+- Linux: a **nuclei scan of the running clone** finds nothing at medium or
+  above (see below)
+
+### SCAP baseline in the build (EL9/10)
+
+`builds/linux/ansible/tasks/scap_baseline.yml`, imported late in
+`common_cleanup.yml`, applies the `scap_remediate` role and then audits with
+the `scap_baseline` role (profile `homelab_template`, from
+`homelab.documentation` `standards/scap-baseline.yml`). The build **fails** if
+anything fails outside `scap_template_known_open` (the open decisions: AIDE,
+journald persistence, rsyslog modes, `/tmp` partition), or if the scan has
+errors or unchecked rules. The HTML report is kept as a CI artifact
+(`scap-reports-*`). The scanner is removed afterwards; the template ships a
+`/etc/homelab-scap-template.json` that clone-verify reads.
+
+The roles are **not in this repo**: `build.py` fetches them from
+`homelab.awx-automations` at the commit pinned in `awx-automations-roles.yml`
+(`scap_roles.py`), so a template and a running host are hardened by the same
+code. In a build the role leaves out `AllowUsers` (a clone's users come from
+cloud-init) and the role-dependent sysctls (forwarding, rp_filter, accept_ra);
+the deployed host's own run sets those.
+
+- **CI** reads a read-only deploy key from Vault (`secret/packer`
+  `AWX_AUTOMATIONS_DEPLOY_KEY`) into a file, never an env var.
+- **Local builds** use your own GitHub SSH access.
+- **Moving the pin:** merge the awx-automations change, then set `ref` to the
+  merge commit. `AWX_AUTOMATIONS_DIR=<checkout>` copies from a local checkout
+  instead (development only, and it says so).
+
+### Nuclei scan of the clone
+
+The SCAP/CIS hardening is checked from inside the build; the scan checks what
+a fresh VM from the template actually exposes, from the network.
+`tests/nuclei_scan.py` (called by clone-verify for every Linux clone):
+
+1. reads the clone's own TCP listeners (`ss`) over SSH and probes each from
+   the runner: listening-but-firewalled ports are logged, not scanned;
+2. classifies each reachable port (SSH banner, TLS, HTTP, other) and runs
+   **only that protocol's templates** against it. sshd defends itself against
+   exactly what a scanner does, and a defended sshd makes the SSH templates
+   silently match nothing (identical runs gave 3 matches, 0, or a hang), so:
+   the SSH templates run **one per nuclei process** (nothing in nuclei bounds
+   the connections its network templates open, and a burst trips the CIS
+   `MaxStartups`), and on OpenSSH ≥ 9.8 the scanner's own address is put in
+   `PerSourcePenaltyExemptList` for the scan through a temporary drop-in,
+   read back, and removed afterwards;
+3. proves the scan reached its target: every pass carries a homelab canary
+   template (`tests/nuclei/canary-*.yaml`) that must match, and the clone's
+   sshd journal must show no penalty or `MaxStartups` throttling afterwards;
+4. proves the JavaScript SSH templates could talk to sshd at all: nuclei's
+   SSH client has a short algorithm list, and against an sshd it cannot
+   negotiate with, every one of them "finds nothing". When the upstream
+   `ssh-server-enumeration` probe gets no handshake, the scan records a
+   `homelab-ssh-javascript-blind` result (high, with nuclei's own reason) in
+   place of a clean pass. Ubuntu 24.04 is in that state today (ETM-only MACs)
+   and is an accepted, dated exception.
+
+Findings at `medium`+ fail the clone unless listed in
+`tests/nuclei/accepted-findings.yml` with a reason and a `reviewBy` date
+(expired acceptances fail again). Lower severities are printed only. A missing
+nuclei, an empty template download, a timeout or a missed canary fails the
+run; `CLONE_VERIFY_NUCLEI=skip` is the only way to turn the scan off, and it
+says so in the output. CI installs a pinned, checksummed nuclei and keeps the
+raw JSONL as the `nuclei-results-*` artifact. Locally, install nuclei
+(`brew install nuclei`) or set `NUCLEI_BIN`; it also runs standalone:
+`tests/nuclei_scan.py <ip> --user <user> --key <key>`.
 
 ```sh
 set -a && source .env && set +a
@@ -252,7 +331,7 @@ flowchart TD
     reuse[["_build-test-template.yml<br/>on arc-runner (self-hosted)"]]:::lavender
     b1["ensure base<br/>self-heal if missing / undersized"]:::step
     b2["build.py → packer<br/>retries · purge stranded VM"]:::step
-    b3["clone-verify<br/>login · hostname · sudo · CA"]:::step
+    b3["clone-verify<br/>login · hostname · sudo · CA · nuclei"]:::step
     tpl --> reuse --> b1 --> b2 --> b3
   end
 
@@ -305,7 +384,7 @@ flowchart TD
     wb --> wc --> wo --> wu --> wp --> wt
   end
 
-  cv["clone-verify<br/>clone → cloud-init applies → login + CA → destroy"]:::verify
+  cv["clone-verify<br/>clone → cloud-init applies → login + CA → nuclei scan → destroy"]:::verify
   lt --> cv
   wt --> cv
 

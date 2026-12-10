@@ -20,6 +20,8 @@ import time
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
+from scap_roles import ensure_scap_roles
+
 if TYPE_CHECKING:
     from proxmoxer import ProxmoxAPI
 
@@ -939,6 +941,12 @@ def main() -> int:
         for build_dir in list_build_dirs():
             print(f"  - {build_dir}", file=sys.stderr)
         return 1
+
+    # The Linux builds harden with roles from homelab.awx-automations at the
+    # pinned commit; without them the template would be built unhardened.
+    if not (args.init_only or args.validate_only) and any(is_linux(t) and not t.startswith("builds/linux/ubuntu/") for t in targets):
+        if not ensure_scap_roles(root):
+            return 1
 
     # Keep going on failure: one flaky build must not abort the remaining
     # targets in a full run. Failures are reported at the end and the exit

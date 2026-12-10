@@ -1,0 +1,121 @@
+---
+# What the Ubuntu template does not ship (decided by Daniel, 2026-12-09).
+# Found by booting a clone and listing packages, enabled units and listeners:
+# hardware a Proxmox VM does not have, snaps we do not use, and services that
+# contact Canonical on their own. clone-verify fails a clone that still has any.
+#
+# No autoremove: purging multipath-tools/open-iscsi also removes the
+# ubuntu-server metapackage, and autoremove would then sweep away everything
+# it pulled in. The required list below is read back for the same reason.
+- name: Set what the template does not ship
+  ansible.builtin.set_fact:
+    template_unwanted_packages:
+      - snapd
+      - lxd-installer
+      - open-vm-tools            # VMware guest tools; this is Proxmox
+      - modemmanager
+      - multipath-tools
+      - open-iscsi
+      - usb-modeswitch
+      - bolt                     # Thunderbolt
+      - udisks2
+      - fwupd                    # firmware updates; its timer polls a vendor
+      - apport                   # crash reporter (4 units)
+      - apport-core-dump-handler
+      - apport-symptoms
+      - pollinate                # contacts Canonical at boot
+      - motd-news-config         # fetches news for the login banner
+      - landscape-common
+      - update-notifier-common
+      - inetutils-telnet         # CIS L1: no telnet client
+      - telnet
+      - tnftp                    # CIS L1: no ftp client
+      - ftp
+    # Deliberately installed (configure.yml) or needed to boot and log in.
+    # tcpdump, strace, netcat-openbsd and lsof stay on purpose (Daniel).
+    template_required_packages:
+      - cloud-init
+      - lsof
+      - netcat-openbsd
+      - netplan.io
+      - nfs-common
+      - openssh-server
+      - qemu-guest-agent
+      - strace
+      - tcpdump
+      - ufw
+    # rpcbind stays installed for NFSv3 (rpc-statd starts it on demand); it
+    # does not need to listen on 111 from boot.
+    template_disabled_units:
+      - rpcbind.socket
+      - rpcbind.service
+
+- name: Find installed packages the template does not ship
+  ansible.builtin.shell: |
+    set -o pipefail
+    dpkg-query -W -f='${Package} ${db:Status-Status}\n' {{ template_unwanted_packages | join(' ') }} 2>/dev/null \
+      | awk '$2 == "installed" {print $1}'
+  args:
+    executable: /bin/bash
+  register: template_unwanted_found
+  changed_when: false
+  failed_when: false
+
+- name: Purge packages the template does not ship
+  ansible.builtin.apt:
+    name: "{{ template_unwanted_found.stdout_lines }}"
+    state: absent
+    purge: true
+    autoremove: false
+  when: template_unwanted_found.stdout_lines | length > 0
+
+- name: Disable units the template does not start
+  ansible.builtin.shell: |
+    set -euo pipefail
+    for u in {{ template_disabled_units | join(' ') }}; do
+      systemctl cat "$u" >/dev/null 2>&1 || continue
+      if [ "$(systemctl is-enabled "$u" 2>/dev/null || true)" = enabled ]; then
+        systemctl disable "$u" >/dev/null 2>&1
+        echo "disabled $u"
+      fi
+    done
+  args:
+    executable: /bin/bash
+  register: template_units
+  changed_when: "'disabled' in template_units.stdout"
+
+# ubuntu-pro-client cannot be removed cleanly (ubuntu-minimal depends on it):
+# turn off its timer and the apt news it adds to every apt run instead.
+- name: Turn off Ubuntu Pro's timer and apt news
+  ansible.builtin.shell: |
+    set -euo pipefail
+    command -v pro >/dev/null 2>&1 || { echo "no pro client"; exit 0; }
+    pro config set apt_news=false >/dev/null
+    if [ "$(systemctl is-enabled ua-timer.timer 2>/dev/null || true)" = enabled ]; then
+      systemctl disable ua-timer.timer >/dev/null 2>&1; echo changed
+    fi
+  args:
+    executable: /bin/bash
+  register: template_pro
+  changed_when: "'changed' in template_pro.stdout"
+
+- name: Verify the template ships what it should and nothing it should not
+  ansible.builtin.shell: |
+    set -uo pipefail
+    bad=""
+    left="$(dpkg-query -W -f='${Package} ${db:Status-Status}\n' {{ template_unwanted_packages | join(' ') }} 2>/dev/null \
+      | awk '$2 == "installed" {printf "%s ", $1}')"
+    [ -z "$left" ] || bad="$bad still installed: $left;"
+    for p in {{ template_required_packages | join(' ') }}; do
+      [ "$(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null)" = installed ] || bad="$bad required package gone: $p;"
+    done
+    for u in {{ template_disabled_units | join(' ') }} ua-timer.timer; do
+      [ "$(systemctl is-enabled "$u" 2>/dev/null || true)" = enabled ] && bad="$bad still enabled: $u;"
+    done
+    if command -v pro >/dev/null 2>&1 && [ "$(pro config show apt_news 2>/dev/null | awk '{print $2}')" != False ]; then
+      bad="$bad pro apt_news still on;"
+    fi
+    if [ -n "$bad" ]; then echo "$bad"; exit 1; fi
+  args:
+    executable: /bin/bash
+  changed_when: false

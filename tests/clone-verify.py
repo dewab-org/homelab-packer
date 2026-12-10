@@ -11,7 +11,9 @@ For each template this:
        * the hostname became the clone's name (proves cloud-init re-armed;
          a template that did not re-arm keeps the build hostname),
        * the homelab CA is present in the trust store,
-  5. destroys the clone — always, even on failure.
+  5. Linux: scans the clone's reachable ports with nuclei (tests/nuclei_scan.py)
+     and fails on findings at medium or above that are not accepted,
+  6. destroys the clone — always, even on failure.
 
 This exists because a template can build "successfully" and still be unusable:
 Linux cloud-init that never re-arms silently skips every per-instance module,
@@ -40,12 +42,16 @@ if __name__ == "__main__":
 
 import argparse
 import base64
+import re
 import subprocess
 import tempfile
 import time
 import urllib.parse
 
 from proxmoxer import ProxmoxAPI
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # also when loaded via importlib
+import nuclei_scan  # noqa: E402  (tests/nuclei_scan.py)
 
 CIUSER = "citest"
 CIPASS = "ClOneVerify#2026!"          # ephemeral, lives only for the test clone
@@ -254,7 +260,141 @@ def verify_linux(prox, node, vm_id, clone_name, ip, key_path):
         if not any(f.startswith(("first-boot", "sshd")) for f in fails):
             log("    first-boot hardening OK (no build account, root login off)")
 
+    fails += verify_package_policy(ip, key_path)
+    fails += verify_scap_baseline(ip, key_path)
     fails += verify_crypto_baseline(ip, key_path)
+    return fails
+
+
+# What the templates must not ship, and what must survive the removal. Read
+# from the build's own task files so the build and this check cannot drift.
+POLICY_TASKS = {
+    "el": Path(__file__).resolve().parents[1] / "builds/linux/ansible/tasks/remove_unneeded.yml",
+    "debian": Path(__file__).resolve().parents[1] / "builds/linux/ansible/tasks/remove_unneeded_debian.yml",
+}
+
+
+def package_policy(family):
+    import yaml
+    tasks = yaml.safe_load(POLICY_TASKS[family].read_text())
+    facts = next(t["ansible.builtin.set_fact"] for t in tasks if "ansible.builtin.set_fact" in t)
+    return (facts["template_unwanted_packages"], facts["template_required_packages"],
+            facts["template_disabled_units"])
+
+
+def verify_package_policy(ip, key_path):
+    """Linux clones: unwanted packages gone, required ones kept, units disabled,
+    nothing on rpcbind's port, and no firewalld zone allowing cockpit (9090)."""
+    fails = []
+    rc, out = ssh(ip, key_path, CIUSER, "[ -e /etc/redhat-release ] && echo FAMILY=el || echo FAMILY=debian")
+    family = "el" if "FAMILY=el" in out else "debian"
+    unwanted, required, units = package_policy(family)
+    q = " ".join(f"'{p}'" for p in unwanted + required)
+    if family == "el":
+        listing = f"rpm -qa --qf 'PKG %{{NAME}}\\n' {q}"
+    else:
+        listing = (f"dpkg-query -W -f='${{Package}} ${{db:Status-Status}}\\n' {q} 2>/dev/null "
+                   "| awk '$2==\"installed\"{print \"PKG \" $1}'")
+    probe = (
+        f"{listing}; "
+        + "".join(f"echo \"UNIT {u} $(systemctl is-enabled {u} 2>/dev/null || true)\"; " for u in units)
+        + "sudo -n ss -Htuln | awk '{print \"LISTEN \" $5}'; "
+        "if command -v firewall-cmd >/dev/null 2>&1; then "
+        "for z in $(sudo -n firewall-cmd --permanent --get-zones); do "
+        "sudo -n firewall-cmd --permanent --zone=$z --query-service=cockpit >/dev/null 2>&1 "
+        "&& echo \"ZONE $z\"; done; fi; echo POLICY_CHECKED"
+    )
+    rc, out = ssh(ip, key_path, CIUSER, probe, timeout=60)
+    if "POLICY_CHECKED" not in out:
+        return [f"could not check the package policy: {out[:120]}"]
+    import fnmatch
+    have = {line[4:] for line in out.splitlines() if line.startswith("PKG ")}
+    present = sorted(p for p in have if any(fnmatch.fnmatch(p, u) for u in unwanted))
+    missing = sorted(r for r in required if r not in have)
+    enabled = sorted(line.split()[1] for line in out.splitlines()
+                     if line.startswith("UNIT ") and line.split()[-1] == "enabled")
+    rpcbind = sorted({line[7:] for line in out.splitlines()
+                      if line.startswith("LISTEN ") and line.rsplit(":", 1)[-1] == "111"})
+    zones = [line[5:] for line in out.splitlines() if line.startswith("ZONE ")]
+    if present:
+        fails.append(f"packages the templates must not ship are installed: {', '.join(present)}")
+    if missing:
+        fails.append(f"required packages are missing: {', '.join(missing)}")
+    if enabled:
+        fails.append(f"units that must be disabled are enabled: {', '.join(enabled)}")
+    if rpcbind:
+        fails.append(f"something listens on rpcbind's port: {', '.join(rpcbind)}")
+    if zones:
+        fails.append(f"firewalld still allows the cockpit service (9090) in: {', '.join(zones)}")
+    if not fails:
+        log(f"    package policy OK: {len(unwanted)} unwanted absent, {len(required)} required present, "
+            "rpcbind and cockpit closed")
+    return fails
+
+
+def verify_scap_baseline(ip, key_path):
+    """EL9/10 clones: the SCAP baseline is in force, not just recorded.
+
+    The template build writes /etc/homelab-scap-template.json after a clean scan
+    (builds/linux/ansible/tasks/scap_baseline.yml). A file proves nothing about
+    the system, so the effects are read from the clone itself: kernel settings,
+    the /dev/shm mount, PAM lockout, the loopback firewall rules. EL8 and Ubuntu
+    have no SCAP content yet; that is logged, not skipped quietly.
+    """
+    fails = []
+    probe = (
+        ". /etc/os-release; echo \"OS=$ID ${VERSION_ID%%.*}\"; "
+        "echo \"STAMP=$(cat /etc/homelab-scap-template.json 2>/dev/null | tr -d '\\n ')\"; "
+        "echo \"SYSCTL=$(sysctl -n net.ipv4.conf.all.accept_redirects net.ipv4.tcp_syncookies kernel.randomize_va_space "
+        "kernel.yama.ptrace_scope | tr '\\n' ' ')\"; "
+        "echo \"SHM=$(findmnt -no OPTIONS /dev/shm)\"; "
+        "echo \"FAILLOCK=$(grep -c pam_faillock.so /etc/pam.d/system-auth /etc/pam.d/password-auth | tr '\\n' ' ')\"; "
+        "echo \"SCANNER=$(rpm -q openscap-scanner scap-security-guide 2>&1 | grep -vc 'is not installed')\"; "
+        "if systemctl is-active firewalld >/dev/null 2>&1; then "
+        "echo \"LO=$(sudo -n firewall-cmd --zone=trusted --query-interface=lo)\"; fi; echo SCAP_CHECKED"
+    )
+    rc, out = ssh(ip, key_path, CIUSER, probe, timeout=60)
+    if "SCAP_CHECKED" not in out:
+        return [f"could not check the SCAP baseline: {out[:120]}"]
+    kv = dict(line.split("=", 1) for line in out.splitlines() if "=" in line and line.split("=", 1)[0].isupper())
+    os_id, _, major = kv.get("OS", "").partition(" ")
+    if os_id not in ("rocky", "rhel") or major not in ("9", "10"):
+        log(f"    SCAP baseline: NOT COVERED on {kv.get('OS', '?')} (no SSG tailoring yet); nothing checked")
+        return fails
+    import json
+    try:
+        stamp = json.loads(kv.get("STAMP", ""))
+    except ValueError:
+        return ["no SCAP result in the template (/etc/homelab-scap-template.json): the build did not scan it"]
+    try:  # the build writes them through Jinja, which makes them strings
+        stamp["pass"], stamp["fail"] = int(stamp.get("pass", 0)), int(stamp.get("fail", -1))
+    except (TypeError, ValueError):
+        return [f"the template's SCAP result has no pass/fail counts: {stamp}"]
+    if stamp.get("profile") != "homelab_template":
+        fails.append(f"the template was scanned with {stamp.get('profile')}, not homelab_template")
+    if stamp.get("pass", 0) <= 0:
+        fails.append("the template's SCAP scan evaluated no passing rules")
+    if stamp.get("fail", -1) != len(stamp.get("open_decisions", [])):
+        fails.append(f"the template's scan failed {stamp.get('fail')} rules, {len(stamp.get('open_decisions', []))} of them recorded")
+    sysctl = kv.get("SYSCTL", "").split()
+    if sysctl != ["0", "1", "2", "1"]:
+        fails.append(f"kernel settings are not the baseline (accept_redirects, syncookies, ASLR, ptrace_scope): {sysctl}")
+    shm = kv.get("SHM", "").split(",")
+    if not {"nodev", "nosuid", "noexec"} <= set(shm):
+        fails.append(f"/dev/shm is not nodev,nosuid,noexec: {kv.get('SHM')}")
+    if "0" in [x.rsplit(":", 1)[-1] for x in kv.get("FAILLOCK", "").split()]:
+        fails.append(f"pam_faillock is missing from the PAM stack: {kv.get('FAILLOCK')}")
+    if "LO" in kv and kv["LO"] != "yes":
+        fails.append("firewalld does not have lo in the trusted zone")
+    if kv.get("SCANNER", "0") != "0":
+        fails.append("the SCAP scanner is still installed in the template")
+    pin = str(stamp.get("roles_pin", ""))
+    if not re.fullmatch(r"[0-9a-f]{40}", pin):
+        log(f"    WARNING: the template was hardened by roles that were not the pinned commit ({pin or 'unrecorded'}): "
+            "a local development build, not one to promote")
+    if not fails:
+        log(f"    SCAP baseline OK: {stamp.get('pass')} pass, {stamp.get('fail')} fail "
+            f"(open decisions: {', '.join(stamp.get('open_decisions', [])) or 'none'}); roles {str(stamp.get('roles_pin'))[:12]}")
     return fails
 
 
@@ -402,12 +542,20 @@ def verify_template(prox, node_default, tmpl, storage):
 
         if is_windows:
             fails = verify_windows(prox, node, clone_id, clone_name)
+            log("  nuclei scan not run: no Windows scan pass is defined (Linux clones only)")
         else:
             ip = agent_ipv4(prox, node, clone_id)
             if not ip:
                 return [f"{tmpl} {name}: no IPv4 from guest agent"]
             log(f"  clone IP {ip}")
             fails = verify_linux(prox, node, clone_id, clone_name, ip, key_path)
+            # Nuclei needs the SSH login to list the clone's listeners and read
+            # its sshd log; without it there is nothing to scan from.
+            if not any(f.startswith("SSH login") for f in fails):
+                fails += nuclei_scan.scan_clone(
+                    ip, lambda cmd: ssh(ip, key_path, CIUSER, cmd, timeout=60), clone_name)
+            else:
+                log("  nuclei scan not run: no SSH login to the clone")
 
         return [f"{tmpl} {name}: {f}" for f in fails]
 
