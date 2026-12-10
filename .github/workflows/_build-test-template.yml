@@ -147,6 +147,21 @@ jobs:
             echo "$k=$v" >> "$GITHUB_ENV"
           done
 
+      - name: Fetch the awx-automations deploy key from Vault
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Read-only deploy key on homelab.awx-automations: build.py fetches the
+          # SCAP roles at the commit pinned in awx-automations-roles.yml. The key
+          # goes to a file (never an env var or a log) that is removed with the
+          # runner's temp dir; a missing field fails here, not mid-build.
+          key="$RUNNER_TEMP/awx-automations-deploy-key"
+          umask 077
+          vault kv get -field=AWX_AUTOMATIONS_DEPLOY_KEY secret/packer > "$key"
+          test -s "$key" || { echo "AWX_AUTOMATIONS_DEPLOY_KEY is empty in secret/packer" >&2; exit 1; }
+          echo "AWX_AUTOMATIONS_DEPLOY_KEY_FILE=$key" >> "$GITHUB_ENV"
+          echo "SCAP_REPORT_DIR=/tmp/scap-reports" >> "$GITHUB_ENV"
+
       - name: Ensure clone-source base exists and is the right size
         shell: bash
         env:
@@ -233,6 +248,16 @@ jobs:
         with:
           name: nuclei-results-${{ github.run_id }}-${{ github.run_attempt }}
           path: /tmp/nuclei-results/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Keep the SCAP reports
+        # The HTML report of the template's scan (homelab_template profile).
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scap-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/scap-reports/
           if-no-files-found: ignore
           retention-days: 30
 

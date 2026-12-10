@@ -387,13 +387,27 @@ def unexempt_scanner(ssh_fn) -> str | None:
     return None
 
 
-def sshd_throttled_since(ssh_fn, since: int) -> str:
-    """sshd penalty/throttle log lines since `since` (clone clock), or "" if none.
+def journal_cursor(ssh_fn) -> str:
+    """The clone's current journal position, to bound the throttle check.
+
+    A cursor, not a timestamp: `--since @<seconds>` also returns lines written
+    earlier in the same second, which is where the pre-exemption port probe's
+    penalty line landed on a template with only port 22 open.
+    """
+    rc, out = ssh_fn("sudo -n journalctl -n 1 --show-cursor -o cat --no-pager")
+    m = re.search(r"^-- cursor: (\S+)$", out, re.M)
+    if rc != 0 or not m:
+        raise ScanError(f"could not read the clone's journal cursor (rc={rc}): {out[:160]!r}")
+    return m.group(1)
+
+
+def sshd_throttled_since(ssh_fn, cursor: str) -> str:
+    """sshd penalty/throttle log lines after `cursor`, or "" if none.
 
     Retries: if sshd is still penalising the runner, the SSH read itself is
     refused until the penalty expires.
     """
-    cmd = (f"sudo -n journalctl --since @{since} --no-pager -o cat SYSLOG_IDENTIFIER=sshd "
+    cmd = (f"sudo -n journalctl --after-cursor='{cursor}' --no-pager -o short-precise SYSLOG_IDENTIFIER=sshd "
            "| grep -E 'srclimit_penalise|MaxStartups throttling' | head -5; echo JOURNAL_READ")
     last = ""
     for _ in range(4):
@@ -455,14 +469,11 @@ def scan_clone(ip: str, ssh_fn, label: str) -> list[str]:
         accepted = load_accepted()
         # Markers, not line positions: ssh_fn output may include ssh's own
         # warnings ("Permanently added ... to the list of known hosts").
-        rc, osr = ssh_fn(". /etc/os-release; echo \"OSTAG=$ID ${VERSION_ID%%.*}\"; echo \"NOW=$(date +%s)\"")
+        rc, osr = ssh_fn(". /etc/os-release; echo \"OSTAG=$ID ${VERSION_ID%%.*}\"")
         os_m = re.search(r"^OSTAG=(.+)$", osr, re.M)
-        now_m = re.search(r"^NOW=(\d+)$", osr, re.M)
-        if rc != 0 or not os_m or not now_m:
-            raise ScanError(f"could not read os-release/clock from the clone: {osr[:160]!r}")
-        # The clone's own clock: the journal check below compares against it,
-        # and runner and clone clocks are not guaranteed to agree.
-        os_tag, clone_now = os_m.group(1).strip(), int(now_m.group(1))
+        if rc != 0 or not os_m:
+            raise ScanError(f"could not read os-release from the clone: {osr[:160]!r}")
+        os_tag = os_m.group(1).strip()
 
         by_kind: dict[str, list[str]] = {}
         for port in listening_ports(ssh_fn):
@@ -484,12 +495,17 @@ def scan_clone(ip: str, ssh_fn, label: str) -> list[str]:
         results = []
         exempted = exempt_scanner(ssh_fn)
         try:
+            # The throttle check covers the scan itself, from here. The port
+            # probes above open bare connections before the exemption exists;
+            # a sshd at LogLevel VERBOSE (the CIS setting) logs a 1 s penalty
+            # for each, which says nothing about whether the scan was throttled.
+            start = journal_cursor(ssh_fn)
             for kind in ("ssh", "tls", "tcp", "http"):
                 if kind in by_kind:
                     results += run_pass(kind, by_kind[kind], tdir, out_dir, label)
             # The proof the exemption and pacing held: whatever the canary says,
             # a penalty or MaxStartups line means some SSH templates were refused.
-            throttled = sshd_throttled_since(ssh_fn, clone_now)
+            throttled = sshd_throttled_since(ssh_fn, start)
             if throttled:
                 raise ScanError("sshd throttled the scanner during the scan, so SSH results are "
                                 f"incomplete: {throttled.splitlines()[0]}")

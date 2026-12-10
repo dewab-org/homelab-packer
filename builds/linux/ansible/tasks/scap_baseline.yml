@@ -1,0 +1,126 @@
+---
+# Apply the SCAP baseline (ADR-0010) to the template, then prove it with a scan
+# of the `homelab_template` profile, and fail the build if anything fails that
+# is not a recorded open decision. The roles come from homelab.awx-automations
+# at the commit pinned in awx-automations-roles.yml (build.py fetches them), so
+# the template and a running host are hardened by the same code.
+#
+# Placed in common_cleanup.yml after the package removal and before the host
+# keys go (sshd -t needs one). Every task after it sets its modes explicitly, so
+# the baseline's 027 umask does not shape them. sshd gets the
+# baseline except AllowUsers (a clone's users come from cloud-init; the deployed
+# host's own run writes the list), behind the role's rollback and fresh-login
+# check. A clone's first boot still removes the build account.
+- name: Gather facts for the SCAP roles
+  ansible.builtin.setup:
+
+# EL8 has no tailoring yet (standards/scap-baseline.yml: rl8/rhel8 still to add).
+# Say so in the build log rather than skip quietly.
+- name: Say that this release has no SCAP baseline
+  ansible.builtin.debug:
+    msg: >-
+      NO SCAP BASELINE: {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_major_version'] }}
+      has no SCAP tailoring yet (homelab.documentation standards/scap-baseline.yml).
+      This template is neither hardened nor scanned.
+  when: ansible_facts['distribution_major_version'] not in ['9', '10']
+
+- name: Harden and scan the template
+  when: ansible_facts['distribution_major_version'] in ['9', '10']
+  vars:
+    # Failing rules that are open decisions, not defects: AIDE (recommendation
+    # 10), the persistent journal and rsyslog file modes (9) and /tmp on its own
+    # partition. They are listed in the build log and the report. Drop an entry
+    # when its decision lands; the build says when one already passes.
+    scap_template_known_open:
+      - package_aide_installed
+      - aide_check_audit_tools
+      - aide_periodic_cron_checking
+      - journald_compress
+      - journald_storage
+      - rsyslog_filecreatemode
+      - rsyslog_files_permissions
+      - partition_for_tmp
+  block:
+    - name: Apply the baseline (no AllowUsers, no role-dependent sysctls)
+      ansible.builtin.include_role:
+        name: scap_remediate
+      vars:
+        scap_remediate_template: true
+
+    - name: Audit the template with the homelab_template profile
+      ansible.builtin.include_role:
+        name: scap_baseline
+      vars:
+        scap_baseline_profile: homelab_template
+        scap_baseline_fetch_dir: "{{ lookup('ansible.builtin.env', 'SCAP_REPORT_DIR') | default('/tmp/homelab-scap-reports', true) }}"
+
+    - name: Sort the failures
+      ansible.builtin.set_fact:
+        scap_template__unexpected: "{{ scap_baseline__summary.failed_rules | difference(scap_template_known_open) }}"
+        scap_template__open: "{{ scap_baseline__summary.failed_rules | intersect(scap_template_known_open) }}"
+        scap_template__stale: "{{ scap_template_known_open | difference(scap_baseline__summary.failed_rules) }}"
+
+    - name: Show the scan result
+      ansible.builtin.debug:
+        msg:
+          - "SCAP {{ scap_baseline__product }}/{{ scap_baseline__profile }}: {{ scap_baseline__summary.pass }} pass, {{ scap_baseline__summary.fail }} fail,
+            {{ scap_baseline__summary.error }} error, {{ scap_baseline__summary.notchecked }} not checked"
+          - "open decisions still failing: {{ scap_template__open }}"
+          - "open decisions that now pass (drop them from scap_baseline.yml): {{ scap_template__stale }}"
+          - "NOT in the open list: {{ scap_template__unexpected }}"
+
+    - name: Require a clean scan apart from the open decisions
+      ansible.builtin.assert:
+        that:
+          - scap_template__unexpected | length == 0
+          - scap_baseline__summary.error | int == 0
+          - scap_baseline__summary.notchecked | int == 0
+        fail_msg: >-
+          The SCAP scan of this template found {{ scap_template__unexpected }} failing outside the open
+          decisions (errors: {{ scap_baseline__summary.error }}, not checked: {{ scap_baseline__summary.notchecked }}).
+          Fix the cause, or record the rule in standards/scap-baseline.yml with a reason.
+        quiet: true
+
+    # What a clone can check without a scanner: the build's own result.
+    - name: Record the result in the template
+      ansible.builtin.copy:
+        dest: /etc/homelab-scap-template.json
+        owner: root
+        group: root
+        mode: "0644"
+        content: "{{ scap_template_result | to_nice_json }}\n"
+      vars:
+        scap_template_result:
+          profile: "{{ scap_baseline__profile }}"
+          product: "{{ scap_baseline__product }}"
+          ssg: "{{ scap_baseline__summary.ssg }}"
+          time: "{{ scap_baseline__summary.time }}"
+          pass: "{{ scap_baseline__summary.pass | int }}"
+          fail: "{{ scap_baseline__summary.fail | int }}"
+          open_decisions: "{{ scap_template__open }}"
+          roles_pin: "{{ lookup('ansible.builtin.file', (lookup('ansible.builtin.config', 'DEFAULT_ROLES_PATH') | first) ~ '/.awx-automations-pin') | trim }}"
+
+    # The scanner and its content are not part of the template (AWX installs
+    # them for the weekly audit); neither are the build's scan results.
+    - name: Remove the scanner, its content and the scan results
+      ansible.builtin.dnf:
+        name: [openscap-scanner, scap-security-guide]
+        state: absent
+
+    - name: Remove the working directories the roles created
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: [/var/lib/scap-baseline, /var/lib/scap-remediate]
+
+    - name: Read the installed packages back
+      ansible.builtin.package_facts:
+        manager: rpm
+
+    - name: Require the scanner to be gone
+      ansible.builtin.assert:
+        that:
+          - "'openscap-scanner' not in ansible_facts.packages"
+          - "'scap-security-guide' not in ansible_facts.packages"
+        fail_msg: the scanner is still installed in the template
+        quiet: true
