@@ -244,9 +244,9 @@ Checks per clone:
 `common_cleanup.yml`, applies the `scap_remediate` role and then audits with
 the `scap_baseline` role (profile `homelab_template`, from
 `homelab.documentation` `standards/scap-baseline.yml`). The build **fails** if
-anything fails outside `scap_template_known_open` (the open decisions: AIDE,
-journald persistence, rsyslog modes, `/tmp` partition), or if the scan has
-errors or unchecked rules. The HTML report is kept as a CI artifact
+anything fails outside `scap_template_known_open` (empty: what is not applied is
+excluded in the policy with a reason), or if the scan has errors or unchecked
+rules. The HTML report is kept as a CI artifact
 (`scap-reports-*`). The scanner is removed afterwards; the template ships a
 `/etc/homelab-scap-template.json` that clone-verify reads.
 
