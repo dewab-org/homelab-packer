@@ -1,6 +1,6 @@
 name: build-templates
 
-# Serial dispatcher for the per-template pipelines: the seven Linux cloud
+# Serial dispatcher for the per-template pipelines: the five Linux cloud
 # builds (template-*-cloud) and the four Windows ISO builds (template-windows-*-iso).
 # Two jobs: the weekly "rebuild everything" drift check, and — since 2026-09-12 —
 # the owner of every SHARED build input, so a change to one is verified across
@@ -40,7 +40,7 @@ on:
   workflow_dispatch:
     inputs:
       templates:
-        description: "Pipeline workflow names to run (space-separated; blank = all automatic ones: 7 Linux cloud, plus 4 Windows ISO unless WINDOWS_PAUSED)"
+        description: "Pipeline workflow names to run (space-separated; blank = all automatic ones: 5 Linux cloud, plus 4 Windows ISO unless WINDOWS_PAUSED)"
         required: false
         default: ""
         type: string
@@ -71,8 +71,10 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          LINUX="template-rhel-8-cloud template-rhel-9-cloud template-rhel-10-cloud \
-                 template-rocky-8-cloud template-rocky-9-cloud template-rocky-10-cloud \
+          # EL8 is disabled since 2026-12-10 (its workflows are `gh workflow
+          # disable`d); do not add it back here without enabling them.
+          LINUX="template-rhel-9-cloud template-rhel-10-cloud \
+                 template-rocky-9-cloud template-rocky-10-cloud \
                  template-ubuntu-24.04-cloud"
           # Windows is built from ISO. The VHD-based "cloud" pipelines were
           # retired on 2026-09-13: their base images were the 2021 Azure eval
@@ -108,7 +110,7 @@ jobs:
           else
             # Push to a shared path. Rebuild only the templates that path can
             # actually affect -- a builds/windows/common change has no business
-            # spending hours rebuilding seven Linux templates, and vice versa.
+            # spending hours rebuilding five Linux templates, and vice versa.
             before="${{ github.event.before }}"
             changed=""
             if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ]; then
@@ -148,7 +150,7 @@ jobs:
   # This used to be a single job looping over every template. That job could
   # never finish: GitHub terminates any job at 6 HOURS of execution regardless
   # of timeout-minutes (the old value, 720, was unachievable and merely looked
-  # generous). Seven Linux templates take ~2h50 and each Windows build is capped
+  # generous). Seven Linux templates took ~2h50 (five since EL8 was disabled) and each Windows build is capped
   # at 5h by _build-test-template.yml, so the full pass always blew the wall --
   # on 2026-09-12 it was killed at exactly 06:00:14 while waiting on
   # windows-2022, after five templates had already gone green. The orchestrator

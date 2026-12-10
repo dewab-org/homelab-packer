@@ -84,10 +84,8 @@ serially, so every badge above reflects the weekly run too.
 
 | Template | Build → test |
 | --- | --- |
-| RHEL 8 cloud | [![template-rhel-8-cloud](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-8-cloud.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-8-cloud.yml) |
 | RHEL 9 cloud | [![template-rhel-9-cloud](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-9-cloud.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-9-cloud.yml) |
 | RHEL 10 cloud | [![template-rhel-10-cloud](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-10-cloud.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-10-cloud.yml) |
-| Rocky 8 cloud | [![template-rocky-8-cloud](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-8-cloud.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-8-cloud.yml) |
 | Rocky 9 cloud | [![template-rocky-9-cloud](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-9-cloud.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-9-cloud.yml) |
 | Rocky 10 cloud | [![template-rocky-10-cloud](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-10-cloud.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-10-cloud.yml) |
 | Ubuntu 24.04 cloud | [![template-ubuntu-24.04-cloud](https://github.com/dewab-org/homelab-packer/actions/workflows/template-ubuntu-24.04-cloud.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-ubuntu-24.04-cloud.yml) |
@@ -112,13 +110,25 @@ just run `./build.py builds/linux/<os>/<ver>-iso` locally.
 
 | Template | Build → test (disabled) |
 | --- | --- |
-| RHEL 8 ISO | [![template-rhel-8-iso](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-8-iso.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-8-iso.yml) |
 | RHEL 9 ISO | [![template-rhel-9-iso](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-9-iso.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-9-iso.yml) |
 | RHEL 10 ISO | [![template-rhel-10-iso](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-10-iso.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-10-iso.yml) |
-| Rocky 8 ISO | [![template-rocky-8-iso](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-8-iso.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-8-iso.yml) |
 | Rocky 9 ISO | [![template-rocky-9-iso](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-9-iso.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-9-iso.yml) |
 | Rocky 10 ISO | [![template-rocky-10-iso](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-10-iso.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-10-iso.yml) |
 | Ubuntu 24.04 ISO | [![template-ubuntu-24.04-iso](https://github.com/dewab-org/homelab-packer/actions/workflows/template-ubuntu-24.04-iso.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-ubuntu-24.04-iso.yml) |
+
+### EL8 — disabled 2026-12-10
+
+RHEL 8 and Rocky 8 templates are no longer built: not on push, not in the weekly
+fan-out. All four pipelines are `gh workflow disable`d. The templates already in
+Proxmox stay, and receive no further updates. The build directories are kept, so
+one can still be built by hand (`./build.py builds/linux/<os>/8-cloud`).
+
+| Template | Build → test (disabled) |
+| --- | --- |
+| RHEL 8 cloud | [![template-rhel-8-cloud](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-8-cloud.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-8-cloud.yml) |
+| Rocky 8 cloud | [![template-rocky-8-cloud](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-8-cloud.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-8-cloud.yml) |
+| RHEL 8 ISO | [![template-rhel-8-iso](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-8-iso.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-8-iso.yml) |
+| Rocky 8 ISO | [![template-rocky-8-iso](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-8-iso.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-8-iso.yml) |
 
 ## Layout
 
@@ -187,7 +197,7 @@ CI follows the same rule. Pushes are handled by the per-template pipelines
 inputs*, so a change rebuilds just the affected cloud template(s) — never the
 ISO builds (there are no ISO pipelines) and never on docs (`.md`). The
 `build-templates` is the weekly/manual fan-out that re-runs every active
-per-template pipeline serially (drift detection) — the seven Linux cloud builds
+per-template pipeline serially (drift detection) — the five Linux cloud builds
 and the four Windows ISO builds — and since 2026-09-12 it also owns pushes to
 SHARED inputs, dispatching only the pipelines a change can affect. The Linux
 `template-*-iso` pipelines are by-hand only and disabled; the Windows ISO
