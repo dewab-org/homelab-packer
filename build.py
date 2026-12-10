@@ -175,6 +175,11 @@ def is_cloud(build_dir: str) -> bool:
     return build_dir.endswith("-cloud")
 
 
+def is_disabled(build_dir: str) -> bool:
+    """EL8, disabled 2026-12-10: kept for by-hand builds, built by no keyword."""
+    return Path(build_dir).name in ("8-cloud", "8-iso")
+
+
 def resolve_targets(target: str | None) -> list[str]:
     """Map a target keyword or path to concrete build directories.
 
@@ -203,7 +208,8 @@ def resolve_targets(target: str | None) -> list[str]:
         return []
 
     build_dirs = list_build_dirs()
-    linux = [d for d in build_dirs if is_linux(d)]
+    # EL8 is disabled: no keyword builds it. Naming the directory still does.
+    linux = [d for d in build_dirs if is_linux(d) and not is_disabled(d)]
 
     if target in ("all", "cloud"):
         return [d for d in linux if is_cloud(d)]

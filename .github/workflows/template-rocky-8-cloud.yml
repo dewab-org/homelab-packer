@@ -2,9 +2,9 @@ name: template-rocky-8-cloud
 
 # DISABLED 2026-12-10: EL8 templates are no longer built. Manual dispatch only,
 # and the workflow is `gh workflow disable`d; it is not in the build-templates
-# fan-out. The existing rocky-8-cloud template stays in Proxmox, unpatched. To
-# build it again, enable the workflow and dispatch it, or run
-# `./build.py builds/linux/rocky/8-cloud` locally.
+# fan-out. The rocky-8-cloud template and its base were deleted from Proxmox. To
+# build it again, enable the workflow and dispatch it (it re-creates the base),
+# or bootstrap the base and run `./build.py builds/linux/rocky/8-cloud` locally.
 
 on:
   workflow_dispatch:
