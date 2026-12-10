@@ -118,10 +118,12 @@ just run `./build.py builds/linux/<os>/<ver>-iso` locally.
 
 ### EL8 — disabled 2026-12-10
 
-RHEL 8 and Rocky 8 templates are no longer built: not on push, not in the weekly
-fan-out. All four pipelines are `gh workflow disable`d. The templates already in
-Proxmox stay, and receive no further updates. The build directories are kept, so
-one can still be built by hand (`./build.py builds/linux/<os>/8-cloud`).
+RHEL 8 and Rocky 8 are retired: nothing builds them on push or in the weekly
+fan-out, all four pipelines are `gh workflow disable`d, and the templates and
+cloud bases have been deleted from Proxmox. The build directories are kept, so
+one can still be rebuilt by hand: bootstrap its base first
+(`builds/linux/common/scripts/bootstrap-cloud-bases.py --only <os>-8-cloud-base`),
+then `./build.py builds/linux/<os>/8-cloud`.
 
 | Template | Build → test (disabled) |
 | --- | --- |
@@ -170,10 +172,10 @@ unambiguous.
 
 | Target | Builds | |
 | --- | --- | --- |
-| `all` | the 7 `-cloud` builds | **default** |
+| `all` | the 5 `-cloud` builds (EL8 excluded) | **default** |
 | `cloud` | same as `all` | explicit spelling |
-| `iso` | the 7 ISO/kickstart builds | opt-in |
-| `all-linux` | all 14 Linux builds | the pre-2026-08 `all` |
+| `iso` | the 5 ISO/kickstart builds | opt-in |
+| `all-linux` | all 10 enabled Linux builds | the pre-2026-08 `all` |
 
 ```sh
 ./build.py all          # cloud images (fast path)
@@ -242,9 +244,9 @@ Checks per clone:
 `common_cleanup.yml`, applies the `scap_remediate` role and then audits with
 the `scap_baseline` role (profile `homelab_template`, from
 `homelab.documentation` `standards/scap-baseline.yml`). The build **fails** if
-anything fails outside `scap_template_known_open` (the open decisions: AIDE,
-journald persistence, rsyslog modes, `/tmp` partition), or if the scan has
-errors or unchecked rules. The HTML report is kept as a CI artifact
+anything fails outside `scap_template_known_open` (empty: what is not applied is
+excluded in the policy with a reason), or if the scan has errors or unchecked
+rules. The HTML report is kept as a CI artifact
 (`scap-reports-*`). The scanner is removed afterwards; the template ships a
 `/etc/homelab-scap-template.json` that clone-verify reads.
 

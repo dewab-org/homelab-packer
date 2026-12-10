@@ -259,6 +259,14 @@ def verify_linux(prox, node, vm_id, clone_name, ip, key_path):
             fails.append("90-homelab.conf does not keep PasswordAuthentication yes")
         if not any(f.startswith(("first-boot", "sshd")) for f in fails):
             log("    first-boot hardening OK (no build account, root login off)")
+        # The journal is persistent, so the first-boot unit must also have
+        # dropped the build machine's.
+        rc, out = ssh(ip, key_path, CIUSER,
+                      "sudo -n find /var/log/journal -mindepth 1 -maxdepth 1 -type d "
+                      "! -name \"$(cat /etc/machine-id)\" && echo CHECKED")
+        # By content: ssh's own warnings share this output.
+        if "CHECKED" not in out or "/var/log/journal/" in out:
+            fails.append(f"the clone carries another machine's journal: {out!r}")
 
     fails += verify_package_policy(ip, key_path)
     fails += verify_scap_baseline(ip, key_path)

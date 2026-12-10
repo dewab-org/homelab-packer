@@ -192,6 +192,12 @@
         logger -t homelab-firstboot "build account $BUILD_USER is still present"
         exit 1
       fi
+      # The journal is persistent (SCAP), so the template carries the build
+      # machine's; a clone has a new machine-id and keeps only its own.
+      machine_id=$(cat /etc/machine-id)
+      if [ -n "$machine_id" ] && [ -d /var/log/journal ]; then
+        find /var/log/journal -mindepth 1 -maxdepth 1 -type d ! -name "$machine_id" -exec rm -rf {} +
+      fi
       touch /var/lib/homelab-firstboot-hardening.done
       logger -t homelab-firstboot "removed build account $BUILD_USER and 90-packer.conf"
 

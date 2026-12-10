@@ -27,20 +27,27 @@
 - name: Harden and scan the template
   when: ansible_facts['distribution_major_version'] in ['9', '10']
   vars:
-    # Failing rules that are open decisions, not defects: AIDE (recommendation
-    # 10), the persistent journal and rsyslog file modes (9) and /tmp on its own
-    # partition. They are listed in the build log and the report. Drop an entry
-    # when its decision lands; the build says when one already passes.
-    scap_template_known_open:
-      - package_aide_installed
-      - aide_check_audit_tools
-      - aide_periodic_cron_checking
-      - journald_compress
-      - journald_storage
-      - rsyslog_filecreatemode
-      - rsyslog_files_permissions
-      - partition_for_tmp
+    # Rules allowed to fail while a decision is open, listed in the build log and
+    # the report. None are open: what is not applied is excluded in
+    # standards/scap-baseline.yml with its reason.
+    scap_template_known_open: []
   block:
+    # A fresh vendor image has firewalld installed and enabled but not running
+    # (it starts at the next boot). The role applies the loopback rules only to a
+    # running firewalld, and the benchmark checks the service is active.
+    - name: Start firewalld
+      ansible.builtin.systemd:
+        name: firewalld
+        state: started
+        enabled: true
+
+    # Selected by the EL10 benchmark; Rocky's cloud image ships it, RHEL's does not.
+    - name: Install the packages the EL10 benchmark requires
+      ansible.builtin.dnf:
+        name: sequoia-sq
+        state: present
+      when: ansible_facts['distribution_major_version'] == '10'
+
     - name: Apply the baseline (no AllowUsers, no role-dependent sysctls)
       ansible.builtin.include_role:
         name: scap_remediate
