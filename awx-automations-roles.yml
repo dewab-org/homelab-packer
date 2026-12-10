@@ -9,7 +9,7 @@
 # AWX_AUTOMATIONS_DEPLOY_KEY, the workflow writes it to a file); a local build
 # uses your own SSH access to GitHub.
 repo: git@github.com:dewab-org/homelab.awx-automations.git
-ref: 0a1e181a168985290bf6fb1feacf8ebd9a5d1201
+ref: d9487c29f872a4c08f7ba56e341cfea587a36770
 roles:
   - scap_remediate
   - scap_baseline
