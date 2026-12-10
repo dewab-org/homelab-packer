@@ -1,5 +1,6 @@
 name: template-rhel-8-iso
 
+# EL8 builds are disabled altogether since 2026-12-10.
 # ISO/kickstart build for one template. BY-HAND ONLY and DISABLED by default:
 # ISO builds are slow and fragile (installer boot-command keystroke timing), so
 # they never run on push or schedule. This workflow is `gh workflow disable`d —
