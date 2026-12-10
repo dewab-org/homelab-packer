@@ -41,6 +41,22 @@
       - rsyslog_files_permissions
       - partition_for_tmp
   block:
+    # A fresh vendor image has firewalld installed and enabled but not running
+    # (it starts at the next boot). The role applies the loopback rules only to a
+    # running firewalld, and the benchmark checks the service is active.
+    - name: Start firewalld
+      ansible.builtin.systemd:
+        name: firewalld
+        state: started
+        enabled: true
+
+    # Selected by the EL10 benchmark; Rocky's cloud image ships it, RHEL's does not.
+    - name: Install the packages the EL10 benchmark requires
+      ansible.builtin.dnf:
+        name: sequoia-sq
+        state: present
+      when: ansible_facts['distribution_major_version'] == '10'
+
     - name: Apply the baseline (no AllowUsers, no role-dependent sysctls)
       ansible.builtin.include_role:
         name: scap_remediate

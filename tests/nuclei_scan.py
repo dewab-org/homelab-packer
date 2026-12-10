@@ -413,7 +413,10 @@ def sshd_throttled_since(ssh_fn, cursor: str) -> str:
     for _ in range(4):
         rc, out = ssh_fn(cmd)
         if rc == 0 and "JOURNAL_READ" in out:
-            return out.replace("JOURNAL_READ", "").strip()
+            # Only matching lines count: ssh_fn's output also carries ssh's own
+            # warnings ("Permanently added ... to the list of known hosts").
+            return "\n".join(line for line in out.splitlines()
+                             if re.search(r"srclimit_penalise|MaxStartups throttling", line))
         last = f"rc={rc}: {out[:160]}"
         time.sleep(30)
     raise ScanError(f"could not read the clone's sshd journal after the scan ({last}); "
