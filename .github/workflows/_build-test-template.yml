@@ -85,7 +85,11 @@ jobs:
           echo "${nuclei_sha256}  /tmp/nuclei.zip" | sha256sum -c -
           sudo unzip -o /tmp/nuclei.zip nuclei -d /usr/local/bin
           sudo chmod 0755 /usr/local/bin/nuclei
-          nuclei -version 2>&1 | grep -q "v${nuclei_version}" || { echo "nuclei ${nuclei_version} did not install" >&2; exit 1; }
+          # Capture, then search: `nuclei -version | grep -q` fails at random under
+          # pipefail, because grep exits at the first line and nuclei takes SIGPIPE
+          # writing the rest (exit 141; run 49235449749 failed this way).
+          nuclei_out="$(nuclei -version 2>&1)"
+          grep -q "v${nuclei_version}" <<<"$nuclei_out" || { printf '%s\nnuclei %s did not install\n' "$nuclei_out" "$nuclei_version" >&2; exit 1; }
 
       - name: Write Vault CA certificate
         shell: bash
