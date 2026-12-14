@@ -15,6 +15,7 @@ if __name__ == "__main__":
         os.execv(str(venv_python), [str(venv_python)] + sys.argv)
 
 import argparse
+import re
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -72,14 +73,13 @@ def parse_args() -> argparse.Namespace:
         default=os.environ.get("CLOUD_IMAGE_CHECKSUM"),
         help="Literal sha256 of the image; skips --checksum-url when set.",
     )
-    parser.add_argument(
-        "--cache-dir",
-        type=Path,
-        default=Path(os.environ.get("PACKER_CACHE_DIR", "packer_cache")) / "ubuntu-cloud",
-        help="Local metadata cache. The image itself is cached on Proxmox import storage.",
-    )
     parser.add_argument("--import-filename", default=os.environ.get("PROXMOX_IMPORT_FILENAME", DEFAULT_IMPORT_FILENAME))
     parser.add_argument("--overwrite", action="store_true", default=os.environ.get("OVERWRITE_EXISTING") == "true")
+    parser.add_argument(
+        "--if-changed",
+        action="store_true",
+        help="Do nothing when the base template was built from this image; otherwise (re)build it. What CI runs.",
+    )
     parser.add_argument("--refresh-image", action="store_true", help="Re-download the upstream image into import storage.")
     return parser.parse_args()
 
@@ -98,33 +98,31 @@ def proxmox_client(url: str, user: str, password: str) -> ProxmoxAPI:
     return ProxmoxAPI(parsed.hostname, user=user, password=password, verify_ssl=False, port=port)
 
 
-def read_checksum(checksum_url: str, image_url: str, cache_dir: Path) -> str:
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    checksum_cache = cache_dir / "SHA256SUMS"
+def read_checksum(checksum_url: str, image_url: str) -> str:
+    """The sha256 upstream publishes for the image right now.
+
+    Never cached: a rolling URL (Ubuntu's release image) keeps its name when the
+    image changes, and a cached list would hide the change.
+    """
     image_name = Path(urllib.parse.urlparse(image_url).path).name
-
-    if not checksum_cache.exists():
-        response = requests.get(checksum_url, timeout=60)
-        response.raise_for_status()
-        checksum_cache.write_bytes(response.content)
-
-    checksum_text = checksum_cache.read_text()
-    for line in checksum_text.splitlines():
-        parts = line.split()
-        if len(parts) >= 2 and parts[1].lstrip("*") == image_name:
-            return parts[0]
-
-    checksum_cache.unlink(missing_ok=True)
     response = requests.get(checksum_url, timeout=60)
     response.raise_for_status()
-    checksum_cache.write_bytes(response.content)
-    checksum_text = checksum_cache.read_text()
-    for line in checksum_text.splitlines():
+    for line in response.text.splitlines():
         parts = line.split()
         if len(parts) >= 2 and parts[1].lstrip("*") == image_name:
             return parts[0]
-
     raise SystemExit(f"Unable to find checksum for {image_name} in {checksum_url}")
+
+
+def versioned_filename(filename: str, checksum: str) -> str:
+    """Name the cached import volume after its content.
+
+    Proxmox reports no checksum for a stored volume, so the name carries it: a
+    cached file can never pass for a newer image, and it was verified against
+    this checksum when download-url wrote it.
+    """
+    path = Path(filename)
+    return f"{path.stem}-{checksum[:12]}{path.suffix}"
 
 
 def wait_task(prox: ProxmoxAPI, upid: str, timeout: int = 1800) -> None:
@@ -146,7 +144,7 @@ def find_import_volume(prox: ProxmoxAPI, node: str, storage: str, filename: str)
 
     for volume in volumes:
         volid = volume.get("volid", "")
-        if volid.endswith(f"/{filename}") or volid.endswith(f":import/{filename}") or volid.endswith(filename):
+        if volid.rsplit("/", 1)[-1] == filename:
             return volid
     return None
 
@@ -204,9 +202,35 @@ def ensure_import_volume(prox: ProxmoxAPI, args: argparse.Namespace, checksum: s
     return volid
 
 
-def vm_exists(prox: ProxmoxAPI, vmid: int) -> bool:
-    resources = prox.cluster.resources.get(type="vm")
-    return any(int(resource["vmid"]) == vmid for resource in resources if "vmid" in resource)
+def find_base(prox: ProxmoxAPI, args: argparse.Namespace) -> dict | None:
+    """The VM at the base VMID, or None. Refuses one that is not this base."""
+    entry = next(
+        (r for r in prox.cluster.resources.get(type="vm") if int(r.get("vmid", -1)) == args.base_vm_id),
+        None,
+    )
+    if entry is not None and entry.get("name") != args.base_template_name:
+        raise SystemExit(
+            f"VMID {args.base_vm_id} holds {entry.get('name')!r}, not {args.base_template_name!r}; refusing to replace it."
+        )
+    return entry
+
+
+def rebuild_reason(prox: ProxmoxAPI, args: argparse.Namespace, checksum: str) -> str | None:
+    """Why the base template has to be (re)built, or None when it is current."""
+    entry = find_base(prox, args)
+    if entry is None:
+        return "it does not exist"
+    config = prox.nodes(entry["node"]).qemu(args.base_vm_id).config.get()
+    if not config.get("template"):
+        return "it is not a template (an earlier bootstrap did not finish)"
+    recorded = re.search(r"image-sha256=([0-9a-f]{64})", config.get("description", ""))
+    if not recorded:
+        return "it does not record which image it was built from"
+    if recorded.group(1) != checksum:
+        return f"the image changed ({recorded.group(1)[:12]} -> {checksum[:12]})"
+    if args.disk_size and f"size={args.disk_size}" not in config.get("scsi0", ""):
+        return f"its OS disk is not {args.disk_size}"
+    return None
 
 
 def destroy_vm(prox: ProxmoxAPI, node: str, vmid: int) -> None:
@@ -223,8 +247,8 @@ def destroy_vm(prox: ProxmoxAPI, node: str, vmid: int) -> None:
     wait_task(prox, upid)
 
 
-def create_base_template(prox: ProxmoxAPI, args: argparse.Namespace, import_volid: str) -> None:
-    if vm_exists(prox, args.base_vm_id):
+def create_base_template(prox: ProxmoxAPI, args: argparse.Namespace, import_volid: str, checksum: str) -> None:
+    if find_base(prox, args) is not None:
         if not args.overwrite:
             raise SystemExit(
                 f"VMID {args.base_vm_id} already exists. Re-run with --overwrite or set OVERWRITE_EXISTING=true."
@@ -261,7 +285,7 @@ def create_base_template(prox: ProxmoxAPI, args: argparse.Namespace, import_voli
         "ide2": f"{args.target_storage}:cloudinit",
         "boot": "order=scsi0",
         "ipconfig0": "ip=dhcp",
-        "description": f"{args.base_template_name} base template for Packer proxmox-clone builds, imported from {args.import_filename} on {datetime.now(ZoneInfo('America/Chicago')).strftime('%Y-%m-%d %H:%M:%S %Z')}",
+        "description": f"{args.base_template_name} base template for Packer proxmox-clone builds, imported from {args.import_filename} on {datetime.now(ZoneInfo('America/Chicago')).strftime('%Y-%m-%d %H:%M:%S %Z')}. image-sha256={checksum}",
     }
     upid = prox.nodes(args.node).qemu.post(**create_params)
     wait_task(prox, upid)
@@ -296,11 +320,21 @@ def main() -> int:
     args.node = require(args.node, "PROXMOX_NODE")
     args.target_storage = require(args.target_storage, "PROXMOX_STORAGE")
 
-    checksum = args.checksum or read_checksum(args.checksum_url, args.image_url, args.cache_dir)
+    checksum = (args.checksum or read_checksum(args.checksum_url, args.image_url)).lower()
     prox = proxmox_client(args.proxmox_url, args.proxmox_user, args.proxmox_password)
+    if args.if_changed:
+        reason = rebuild_reason(prox, args, checksum)
+        if reason is None:
+            print(f"Base template {args.base_template_name} ({args.base_vm_id}) is current: image {checksum[:12]}")
+            return 0
+        print(f"Building base template {args.base_template_name} ({args.base_vm_id}): {reason}")
+        args.overwrite = True
     args.import_storage = select_import_storage(prox, args.import_storage)
+    args.import_filename = versioned_filename(args.import_filename, checksum)
+    # The image is downloaded and verified BEFORE the old base is destroyed, so a
+    # failed download leaves the old one in place.
     import_volid = ensure_import_volume(prox, args, checksum)
-    create_base_template(prox, args, import_volid)
+    create_base_template(prox, args, import_volid, checksum)
     print(f"Base template ready: {args.base_template_name} ({args.base_vm_id})")
     return 0
 

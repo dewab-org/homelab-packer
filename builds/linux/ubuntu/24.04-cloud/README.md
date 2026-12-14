@@ -13,7 +13,8 @@ Required outcomes:
 Notes:
 
 - `../../common/scripts/bootstrap-base-template.py` creates or updates the base template from Canonical's cloud image. By default it uses VMID `9310` and template name `ubuntu-24-04-cloud-base`.
-- The bootstrap script downloads the upstream image through the Proxmox `download-url` API into an import-capable storage. Existing cached import volumes are reused unless `--refresh-image` is passed.
+- The bootstrap script downloads the upstream image through the Proxmox `download-url` API into an import-capable storage. The cached import volume is named after the image's sha256, so a newer release is downloaded rather than served from the cache (`--refresh-image` forces a re-download).
+- CI runs the bootstrap with `--if-changed`: the base is rebuilt when Canonical publishes a new release image, so the weekly build picks it up.
 - Packer then uses `proxmox-clone` against the base template to generate VMID `9311` with template name `ubuntu-24-04-cloud`.
 - The cloned template disk is resized to `60G` by a Proxmox API finalizer after template conversion. If the backing storage is `local-lvm`, the resulting virtual disk is LVM-thin-backed on the host.
 - Template customization reuses `../24.04-iso/ansible/configure.yml`, the same Ansible playbook used by the Ubuntu ISO/autoinstall build.

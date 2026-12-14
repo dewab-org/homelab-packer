@@ -7,7 +7,7 @@ base VMID, and template name. Proxmox connection settings come from the
 usual PROXMOX_* environment variables (see bootstrap-base-template.py).
 
 Usage:
-    bootstrap-cloud-bases.py [--only NAME[,NAME...]] [--overwrite] [--refresh-image]
+    bootstrap-cloud-bases.py [--only NAME[,NAME...]] [--if-changed] [--overwrite] [--refresh-image]
 """
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ def main() -> int:
     parser.add_argument("--only", help="Comma-separated base template names to bootstrap")
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--refresh-image", action="store_true")
+    parser.add_argument("--if-changed", action="store_true", help="(Re)build only bases not built from their pinned image.")
     args = parser.parse_args()
 
     manifest = json.loads(MANIFEST.read_text())
@@ -54,6 +55,8 @@ def main() -> int:
             cmd.append("--overwrite")
         if args.refresh_image:
             cmd.append("--refresh-image")
+        if args.if_changed:
+            cmd.append("--if-changed")
         print(f"==> {name} (VMID {spec['vmid']}) from {image_name}")
         if subprocess.run(cmd).returncode != 0:
             failures.append(name)
