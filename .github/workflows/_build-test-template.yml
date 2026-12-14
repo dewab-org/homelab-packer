@@ -166,7 +166,7 @@ jobs:
           echo "AWX_AUTOMATIONS_DEPLOY_KEY_FILE=$key" >> "$GITHUB_ENV"
           echo "SCAP_REPORT_DIR=/tmp/scap-reports" >> "$GITHUB_ENV"
 
-      - name: Ensure clone-source base exists and is the right size
+      - name: Ensure the clone-source base matches its image
         shell: bash
         env:
           DISK_TARGET: "60G"
@@ -185,19 +185,14 @@ jobs:
             echo "could not find clone_vm_id in $dir/variables.auto.pkrvars.hcl" >&2
             exit 1
           fi
-          # 0=ok/unqueryable, 3=missing, 4=undersized (wrong disk).
-          set +e
+          # --if-changed (re)builds the base when it is missing, was built from a
+          # different image than the pin (or than upstream publishes now, for
+          # Ubuntu), records no image, or has the wrong disk size. Without it a
+          # changed pin was silently ignored: the old base was simply reused.
+          export PROXMOX_BASE_DISK_SIZE="$DISK_TARGET"
+          eval "$cmd --if-changed"
+          # The clone source this build names must now be there, at that size.
           python -c "import sys, build; sys.exit(build.base_status('$clone_id', '$DISK_TARGET'))"
-          rc=$?
-          set -e
-          case "$rc" in
-            0) echo "clone-source base $clone_id OK; skipping bootstrap" ;;
-            3) echo "clone-source base $clone_id MISSING; bootstrapping"; eval "$cmd" ;;
-            4) echo "clone-source base $clone_id wrong size; rebuilding at $DISK_TARGET"
-               export OVERWRITE_EXISTING=true PROXMOX_BASE_DISK_SIZE="$DISK_TARGET"
-               eval "$cmd" ;;
-            *) echo "unexpected rc=$rc from base check" >&2; exit 1 ;;
-          esac
 
       - name: Initialize packer plugins
         shell: bash
