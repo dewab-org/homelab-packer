@@ -5,7 +5,7 @@ iso_file     = "iso_images:iso/windows-server-2025-eval-x64-en-us-26100.32230.is
 iso_checksum = "sha256:7b052573ba7894c9924e3e87ba732ccd354d18cb75a883efa9b900ea125bfd51"
 
 # VirtIO drivers + guest tools ISO.
-virtio_iso_file = "iso_images:iso/virtio-win-0.1.285.iso"
+virtio_iso_file = "iso_images:iso/virtio-win-0.1.302.iso"
 # virtio_iso_checksum = "sha256:e14cf2b94492c3e925f0070ba7fdfedeb2048c91eea9c5a5afb30232a3976331"
 
 bridge = "vmbr0"

@@ -6,7 +6,7 @@ iso_file = "iso_images:iso/windows-server-2022-eval-x64-en-us-20348.169.iso"
 # iso_checksum is unused when iso_file is set (the ISO already lives in storage).
 
 # VirtIO drivers + guest tools ISO.
-virtio_iso_file = "iso_images:iso/virtio-win-0.1.285.iso"
+virtio_iso_file = "iso_images:iso/virtio-win-0.1.302.iso"
 
 bridge = "vmbr0"
 

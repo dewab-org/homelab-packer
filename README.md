@@ -526,8 +526,8 @@ VHDs — which is why Core was always ISO-only.)
 
 - RHEL ISO storage pool: `iso_images` with the following filenames:
   - `rhel-8.10-x86_64-dvd.iso`
-  - `rhel-9.8-x86_64-dvd.iso`
-  - `rhel-10.2-x86_64-dvd.iso`
+  - `rhel-9.9-x86_64-dvd.iso`
+  - `rhel-10.3-x86_64-dvd.iso`
   (RHEL ISOs and qcow2 images are mirrored at <https://web.viking.org/cdimages/Linux/RedHat/>, backed by nas.viking.org:/mnt/pool0/cdimages)
 - All Linux builds enable Cloud-Init and the QEMU guest agent.
 - Every Linux build runs a full package upgrade at build time (`dnf '*' latest` / `apt dist-upgrade`, with retries; shared `builds/linux/ansible/tasks/system_upgrade.yml`), so clones boot fully patched instead of updating on first boot.

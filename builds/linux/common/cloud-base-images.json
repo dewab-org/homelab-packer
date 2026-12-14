@@ -7,13 +7,13 @@
   },
   "rhel-9-cloud-base": {
     "vmid": 9129,
-    "image_url": "https://web.viking.org/cdimages/Linux/RedHat/rhel-9.8-x86_64-kvm.qcow2",
-    "sha256": "b99091f1b4489111004d449398d9cc6aa024cb48b02c72fa99e6ca1fc48a7e4e"
+    "image_url": "https://web.viking.org/cdimages/Linux/RedHat/rhel-9.9-x86_64-kvm.qcow2",
+    "sha256": "660c5ba7f281b7f4795c6780dc7dcdeea7913b53aa3fbfbc32a48460837d2bd0"
   },
   "rhel-10-cloud-base": {
     "vmid": 9130,
-    "image_url": "https://web.viking.org/cdimages/Linux/RedHat/rhel-10.2-x86_64-kvm.qcow2",
-    "sha256": "caaacd0b11bbc4206f8c7fec8594b82b4366b3f88ff974dbbf373832ae676f4f"
+    "image_url": "https://web.viking.org/cdimages/Linux/RedHat/rhel-10.3-x86_64-kvm.qcow2",
+    "sha256": "b90329798334bb135e0446efd955c64531b47bd8a9ec92ab1767ebb0d040cc82"
   },
   "rocky-8-cloud-base": {
     "vmid": 9228,
@@ -22,12 +22,12 @@
   },
   "rocky-9-cloud-base": {
     "vmid": 9229,
-    "image_url": "https://download.rockylinux.org/pub/rocky/9/images/x86_64/Rocky-9-GenericCloud-Base-9.8-20260525.0.x86_64.qcow2",
-    "sha256": "92c206cc6f790c61583247eefe87890f8828420662c17cacf247cec78ab4eec8"
+    "image_url": "https://download.rockylinux.org/pub/rocky/9/images/x86_64/Rocky-9-GenericCloud-Base-9.9-20261112.0.x86_64.qcow2",
+    "sha256": "4f88f4209de50813d8054ab97309e7169a580206a0c4ea04f375d36c4846d50e"
   },
   "rocky-10-cloud-base": {
     "vmid": 9230,
-    "image_url": "https://download.rockylinux.org/pub/rocky/10/images/x86_64/Rocky-10-GenericCloud-Base-10.2-20260525.0.x86_64.qcow2",
-    "sha256": "9fc9e9ff16888bb68ac39b0392e25c9c92684d50c85f1cce6ab549363bbc4b48"
+    "image_url": "https://download.rockylinux.org/pub/rocky/10/images/x86_64/Rocky-10-GenericCloud-Base-10.3-20261112.0.x86_64.qcow2",
+    "sha256": "68eae06d402c8b19e7dca06e85bdc43a3476089afa3ee20d93d0d43cf9871e9e"
   }
 }
