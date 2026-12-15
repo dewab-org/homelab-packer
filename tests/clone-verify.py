@@ -268,6 +268,21 @@ def verify_linux(prox, node, vm_id, clone_name, ip, key_path):
         if "CHECKED" not in out or "/var/log/journal/" in out:
             fails.append(f"the clone carries another machine's journal: {out!r}")
 
+    # ISO builds are thin-LVM (volume group "rhel") and must carry the four
+    # CIS partitions; cloud-image builds are a single root file system.
+    rc, out = ssh(ip, key_path, CIUSER,
+                  "sudo -n vgs --noheadings rhel >/dev/null 2>&1 || { echo NO_RHEL_VG; exit 0; }; "
+                  "for m in /tmp /var/tmp /var/log /var/log/audit; do "
+                  "o=$(findmnt -no OPTIONS $m 2>/dev/null) || { echo MISSING:$m; continue; }; "
+                  "case \",$o,\" in *,nodev,*) ;; *) echo NODEV:$m;; esac; "
+                  "case \",$o,\" in *,nosuid,*) ;; *) echo NOSUID:$m;; esac; done; echo MOUNTS_CHECKED")
+    if "NO_RHEL_VG" not in out:
+        bad = [w for w in out.split() if w.split(":")[0] in ("MISSING", "NODEV", "NOSUID")]
+        if "MOUNTS_CHECKED" not in out or bad:
+            fails.append(f"separate /tmp, /var/tmp, /var/log, /var/log/audit mounts wrong: {bad or out!r}")
+        else:
+            log("    separate /tmp, /var/tmp, /var/log, /var/log/audit mounts OK")
+
     fails += verify_package_policy(ip, key_path)
     fails += verify_scap_baseline(ip, key_path)
     fails += verify_crypto_baseline(ip, key_path)

@@ -73,6 +73,13 @@ logvol / --vgname=rhel --name=root --thin --poolname=thinpool --size=20480 --fst
 logvol /var --vgname=rhel --name=var --thin --poolname=thinpool --size=10240 --fstype=xfs
 logvol /home --vgname=rhel --name=home --thin --poolname=thinpool --size=5120 --fstype=xfs
 logvol swap --vgname=rhel --name=swap --thin --poolname=thinpool --size=4096 --fstype=swap
+# Separate thin volumes for the CIS/SCAP partition rules. /tmp stays exec-able
+# (noexec on /tmp was declined estate-wide, see homelab.documentation
+# standards/scap-baseline.yml); the DMZ hardening role tightens it to noexec.
+logvol /tmp --vgname=rhel --name=tmp --thin --poolname=thinpool --size=2048 --fstype=xfs --fsoptions="nodev,nosuid"
+logvol /var/tmp --vgname=rhel --name=var_tmp --thin --poolname=thinpool --size=2048 --fstype=xfs --fsoptions="nodev,nosuid,noexec"
+logvol /var/log --vgname=rhel --name=var_log --thin --poolname=thinpool --size=6144 --fstype=xfs --fsoptions="nodev,nosuid,noexec"
+logvol /var/log/audit --vgname=rhel --name=var_log_audit --thin --poolname=thinpool --size=2048 --fstype=xfs --fsoptions="nodev,nosuid,noexec"
 
 # Packages selection.
 %packages --excludedocs
