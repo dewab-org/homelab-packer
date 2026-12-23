@@ -129,7 +129,7 @@ build {
     playbook_file    = "${path.root}/../../ansible/cloud_configure.yml"
     user             = local.build_username
     extra_arguments  = ["-e", "cloud_timezone=${var.ks_timezone}", "-e", "cloud_build_username=${local.build_username}"]
-    ansible_env_vars = ["ANSIBLE_CONFIG=${path.root}/../../../../ansible.cfg", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES", "ANSIBLE_HASHI_VAULT_VALIDATE_CERTS=false"]
+    ansible_env_vars = ["ANSIBLE_CONFIG=${path.root}/../../../../ansible.cfg", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES"]
   }
 
   post-processor "shell-local" {

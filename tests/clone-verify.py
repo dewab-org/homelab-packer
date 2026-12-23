@@ -54,6 +54,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # also when loaded via
 import nuclei_scan  # noqa: E402  (tests/nuclei_scan.py)
 
 CIUSER = "citest"
+BUILD_USER = "packer"                  # the Linux build account (Vault BUILD_USERNAME)
 CIPASS = "ClOneVerify#2026!"          # ephemeral, lives only for the test clone
 CLONE_BASE = 9600                     # test clones land at 9600 + (template % 100)
 
@@ -185,6 +186,70 @@ def wait_ssh(ip, key_path, user, timeout=300, interval=5):
 # per-OS verification
 # --------------------------------------------------------------------------- #
 
+def verify_first_boot(ip, key_path):
+    """Linux clones: nothing of the build is left.
+
+    The first-boot unit (tasks/firstboot_hardening.yml) must have removed the
+    build account and its sudo rule, on EL also replacing 90-packer.conf before
+    sshd came up, and the template must not carry the build machine's journal or
+    cloud-init state.
+    """
+    fails = []
+    probe = (
+        "[ -e /etc/redhat-release ] && echo FAMILY_EL; "
+        "[ -e /var/lib/homelab-firstboot-hardening.done ] && echo FB_DONE; "
+        f"id {BUILD_USER} >/dev/null 2>&1 && echo BUILD_USER_PRESENT; "
+        f"sudo -n grep -rqs '^{BUILD_USER}[[:space:]]' /etc/sudoers /etc/sudoers.d && echo BUILD_SUDO_PRESENT; "
+        "awk -F: '$3>=1000 && $3<60000{print \"ACCOUNT \" $1}' /etc/passwd; "
+        "sudo -n grep -qx 'PasswordAuthentication yes' /etc/ssh/sshd_config.d/90-homelab.conf "
+        "2>/dev/null && echo DROPIN_PW_YES; "
+        "[ -d /etc/ssh/sshd_config.d ] || echo NO_DROPIN_DIR; "
+        "sudo -n sshd -T 2>/dev/null | grep -E '^(permitrootlogin|passwordauthentication) '; "
+        "echo \"CI_INSTANCES $(sudo -n ls /var/lib/cloud/instances | wc -l)\"; "
+        "echo FB_CHECKED"
+    )
+    rc, out = ssh(ip, key_path, CIUSER, probe)
+    if "FB_CHECKED" not in out:
+        return [f"could not check the first-boot hardening: {out[:120]}"]
+    lines = out.splitlines()
+    is_el = "FAMILY_EL" in lines
+    if "FB_DONE" not in lines:
+        fails.append("first-boot hardening did not run "
+                     f"(journalctl -u homelab-firstboot-hardening); got {out!r}")
+    if "BUILD_USER_PRESENT" in lines:
+        fails.append(f"build account '{BUILD_USER}' still exists")
+    if "BUILD_SUDO_PRESENT" in lines:
+        fails.append(f"a sudo rule for the build account '{BUILD_USER}' is still present")
+    # The clone was given ciuser, so any other account was baked into the
+    # template. EL cloud images still ship their distro user, so Ubuntu only.
+    if not is_el:
+        others = [x.split()[1] for x in lines if x.startswith("ACCOUNT ") and x.split()[1] != CIUSER]
+        if others:
+            fails.append(f"the template ships accounts of its own: {', '.join(others)}")
+    if "CI_INSTANCES 1" not in lines:
+        fails.append("the clone carries the build's cloud-init state (/var/lib/cloud/instances)")
+    if is_el:
+        if "permitrootlogin no" not in lines:
+            fails.append("sshd still permits root login")
+        # Our drop-in must keep password logins on (decided 2026-12-04). The
+        # effective value is cloud-init's call: its 50-cloud-init.conf sorts
+        # first and sshd keeps the first value, so a key-only clone like this
+        # one reports "no" whatever we write. EL8 has no drop-in directory.
+        if "NO_DROPIN_DIR" not in lines and "DROPIN_PW_YES" not in lines:
+            fails.append("90-homelab.conf does not keep PasswordAuthentication yes")
+    # The journal is persistent, so the first-boot unit must also have dropped
+    # the build machine's.
+    rc, out = ssh(ip, key_path, CIUSER,
+                  "sudo -n find /var/log/journal -mindepth 1 -maxdepth 1 -type d "
+                  "! -name \"$(cat /etc/machine-id)\" && echo CHECKED")
+    # By content: ssh's own warnings share this output.
+    if "CHECKED" not in out or "/var/log/journal/" in out:
+        fails.append(f"the clone carries another machine's journal: {out!r}")
+    if not fails:
+        log("    first-boot hardening OK (no build account or sudo rule, no build state)")
+    return fails
+
+
 def verify_linux(prox, node, vm_id, clone_name, ip, key_path):
     fails = []
 
@@ -231,42 +296,7 @@ def verify_linux(prox, node, vm_id, clone_name, ip, key_path):
     else:
         log("    CA present")
 
-    # EL templates: the first-boot unit (tasks/common_cleanup.yml) must have
-    # removed the build account and replaced 90-packer.conf before sshd came up.
-    firstboot = (
-        "[ -e /etc/redhat-release ] || { echo NOT_EL; exit 0; }; "
-        "[ -e /var/lib/homelab-firstboot-hardening.done ] && echo FB_DONE; "
-        "id packer >/dev/null 2>&1 && echo BUILD_USER_PRESENT; "
-        "sudo -n grep -qx 'PasswordAuthentication yes' /etc/ssh/sshd_config.d/90-homelab.conf "
-        "2>/dev/null && echo DROPIN_PW_YES; "
-        "[ -d /etc/ssh/sshd_config.d ] || echo NO_DROPIN_DIR; "
-        "sudo -n sshd -T 2>/dev/null | grep -E '^(permitrootlogin|passwordauthentication) '"
-    )
-    rc, out = ssh(ip, key_path, CIUSER, firstboot)
-    if "NOT_EL" not in out:
-        if "FB_DONE" not in out:
-            fails.append("first-boot hardening did not run "
-                         f"(journalctl -u homelab-firstboot-hardening); got {out!r}")
-        if "BUILD_USER_PRESENT" in out:
-            fails.append("build account 'packer' still exists")
-        if "permitrootlogin no" not in out:
-            fails.append("sshd still permits root login")
-        # Our drop-in must keep password logins on (decided 2026-12-04). The
-        # effective value is cloud-init's call: its 50-cloud-init.conf sorts
-        # first and sshd keeps the first value, so a key-only clone like this
-        # one reports "no" whatever we write. EL8 has no drop-in directory.
-        if "NO_DROPIN_DIR" not in out and "DROPIN_PW_YES" not in out:
-            fails.append("90-homelab.conf does not keep PasswordAuthentication yes")
-        if not any(f.startswith(("first-boot", "sshd")) for f in fails):
-            log("    first-boot hardening OK (no build account, root login off)")
-        # The journal is persistent, so the first-boot unit must also have
-        # dropped the build machine's.
-        rc, out = ssh(ip, key_path, CIUSER,
-                      "sudo -n find /var/log/journal -mindepth 1 -maxdepth 1 -type d "
-                      "! -name \"$(cat /etc/machine-id)\" && echo CHECKED")
-        # By content: ssh's own warnings share this output.
-        if "CHECKED" not in out or "/var/log/journal/" in out:
-            fails.append(f"the clone carries another machine's journal: {out!r}")
+    fails += verify_first_boot(ip, key_path)
 
     # ISO builds are thin-LVM (volume group "rhel") and must carry the four
     # CIS partitions; cloud-image builds are a single root file system.

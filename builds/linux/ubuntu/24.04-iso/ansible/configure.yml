@@ -4,18 +4,6 @@
   become: true
   gather_facts: false
   tasks:
-    - name: Install lab CA certificates from web mirror
-      ansible.builtin.get_url:
-        url: "https://web.viking.org/tmp/certs/{{ item }}"
-        dest: "/usr/local/share/ca-certificates/{{ item }}"
-        owner: root
-        group: root
-        mode: "0644"
-        validate_certs: false
-      loop:
-        - root_ca.crt
-        - intermediate_ca.crt
-
     - name: Install packages
       ansible.builtin.apt:
         name:
@@ -93,13 +81,22 @@
         state: enabled
         policy: deny
 
+    # One certificate per file: update-ca-certificates gives a hashed link in
+    # /etc/ssl/certs (what OpenSSL and Python read) only to single-certificate
+    # files.
     - name: Install custom CA certificates
       ansible.builtin.copy:
-        content: "{{ lookup('community.hashi_vault.hashi_vault', 'secret/data/ca auth_method=token validate_certs=False')['bundle'] }}"
-        dest: /usr/local/share/ca-certificates/homelab-ca-bundle.crt
+        content: "{{ item }}\n"
+        dest: "/usr/local/share/ca-certificates/homelab-ca-{{ ca_index }}.crt"
         owner: root
         group: root
         mode: "0644"
+      loop: >-
+        {{ lookup('community.hashi_vault.hashi_vault', 'secret/data/ca auth_method=token')['bundle']
+           | regex_findall('-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----') }}
+      loop_control:
+        index_var: ca_index
+        label: "homelab-ca-{{ ca_index }}.crt"
 
     - name: Update CA trust store
       ansible.builtin.command: update-ca-certificates
@@ -156,13 +153,17 @@
         dest: /var/lib/dbus/machine-id
         state: link
 
-    - name: Clear cloud-init instance IDs
-      ansible.builtin.file:
-        path: "{{ item }}"
-        state: absent
-      loop:
-        - /var/lib/cloud/instance-id
-        - /var/lib/cloud/instance-id.old
+    # Every clone must treat its first boot as first boot, and must not carry
+    # the build's cloud-init state or logs (same as the EL cleanup).
+    - name: Re-arm cloud-init (clean state, seed and logs)
+      ansible.builtin.command: cloud-init clean --logs --seed
+      changed_when: true
+
+    - name: Verify cloud-init state is actually gone
+      ansible.builtin.stat:
+        path: /var/lib/cloud/data/instance-id
+      register: ci_instance_id
+      failed_when: ci_instance_id.stat.exists
 
     - name: Remove persistent net rules
       ansible.builtin.file:
@@ -198,3 +199,8 @@
     - name: Ensure hardware clock is interpreted as UTC
       ansible.builtin.command: timedatectl set-local-rtc 0
       changed_when: true
+
+    - name: Remove the build account at first boot
+      ansible.builtin.import_tasks: ../../../ansible/tasks/firstboot_hardening.yml
+      vars:
+        firstboot_close_root_login: false

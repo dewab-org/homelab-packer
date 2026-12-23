@@ -36,7 +36,7 @@ Building templates needs the homelab's build plumbing:
   persistent build/root SSH keys, the Cloudbase-Init URL). Packer's native
   `vault()` and the Ansible lookup both read it via `VAULT_ADDR` /
   `VAULT_TOKEN` / `VAULT_CACERT`.
-- **web.viking.org mirror** — lab CA bundle (`/tmp/certs/`) and RHEL qcow2/DVD
+- **web.viking.org mirror** — RHEL qcow2/DVD
   images (`/cdimages/`), backed by `nas.viking.org:/mnt/pool0/cdimages`.
 - **Red Hat account/subscription** — RHEL builds register to RHN during the
   build (creds from Vault) and unregister before templating.
@@ -222,6 +222,11 @@ Checks per clone:
 - the hostname became the clone's name (a template that did not re-arm keeps
   the build hostname)
 - the homelab CA is present in the trust store
+- Linux: nothing of the build is left: the first-boot unit
+  (`builds/linux/ansible/tasks/firstboot_hardening.yml`) removed the build
+  account and its sudo rule, and the clone carries no journal or cloud-init
+  state from the build machine. On Ubuntu the cloud-init user must be the only
+  account
 - Linux: the package policy holds. Nothing the templates do not ship is
   installed (Cockpit, Insights/rhc, bluez, setroubleshoot, snapd, apport,
   VMware tools and the rest), the packages the build relies on are still

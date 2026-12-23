@@ -1,5 +1,5 @@
 ---
-_packer_secret: "{{ lookup('community.hashi_vault.hashi_vault', 'secret/data/packer auth_method=token validate_certs=False') }}"
+_packer_secret: "{{ lookup('community.hashi_vault.hashi_vault', 'secret/data/packer auth_method=token') }}"
 _packer_creds: "{{ _packer_secret }}"
 redhat_username: "{{ _packer_creds['redhat_username'] }}"
 redhat_password: "{{ _packer_creds['redhat_password'] }}"

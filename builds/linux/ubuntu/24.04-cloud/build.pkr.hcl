@@ -78,7 +78,6 @@ package_update: true
 packages:
   - qemu-guest-agent
 users:
-  - default
   - name: ${local.build_username}
     groups: sudo
     shell: /bin/bash
@@ -108,7 +107,7 @@ build {
   provisioner "ansible" {
     playbook_file    = "${path.root}/../24.04-iso/ansible/configure.yml"
     user             = local.build_username
-    ansible_env_vars = ["ANSIBLE_CONFIG=${path.root}/../../../../ansible.cfg", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES", "ANSIBLE_HASHI_VAULT_VALIDATE_CERTS=false"]
+    ansible_env_vars = ["ANSIBLE_CONFIG=${path.root}/../../../../ansible.cfg", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES"]
   }
 
   post-processor "shell-local" {
@@ -202,8 +201,8 @@ variable "cores" {
 
 variable "build_username" {
   type        = string
-  description = "Cloud-init user used by Packer for provisioning"
-  default     = "ubuntu"
+  description = "Build account Packer connects as; removed at a clone's first boot. Must not be a distro's default user. Defaults to Vault BUILD_USERNAME."
+  default     = null
 }
 
 variable "ssh_private_key_file" {

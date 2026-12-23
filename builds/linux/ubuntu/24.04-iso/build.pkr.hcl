@@ -121,7 +121,7 @@ build {
   provisioner "ansible" {
     playbook_file    = "${path.root}/ansible/configure.yml"
     user             = local.build_username
-    ansible_env_vars = ["ANSIBLE_CONFIG=${path.root}/../../../../ansible.cfg", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES", "ANSIBLE_HASHI_VAULT_VALIDATE_CERTS=false"]
+    ansible_env_vars = ["ANSIBLE_CONFIG=${path.root}/../../../../ansible.cfg", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES"]
   }
 
   post-processor "shell-local" {
