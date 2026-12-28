@@ -12,6 +12,13 @@
 # - All: no new RSA host keys (crypto-standard: rsa deprecated, "no new RSA
 #   keys"). Clones generate Ed25519 and ECDSA only.
 
+# The ISO playbooks run with gather_facts: false (the cloud ones gather their
+# own); this file needs ansible_distribution_major_version, and fails on the
+# undefined variable otherwise (ISO builds broke on it from 2026-12-04).
+- name: Gather the distribution facts this baseline keys on
+  ansible.builtin.setup:
+    gather_subset: min
+
 - name: Work out this release's crypto-policy modules
   ansible.builtin.set_fact:
     crypto_baseline_add: "{{ {'9': ['PQ']}.get(ansible_distribution_major_version, []) }}"
