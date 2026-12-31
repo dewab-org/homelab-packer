@@ -107,6 +107,77 @@
           open_decisions: "{{ scap_template__open }}"
           roles_pin: "{{ lookup('ansible.builtin.file', (lookup('ansible.builtin.config', 'DEFAULT_ROLES_PATH') | first) ~ '/.awx-automations-pin') | trim }}"
 
+    # Informational, never a gate. The homelab_template profile (CIS Level 1) checks
+    # almost nothing about algorithms, and we exclude its crypto-policy rule because
+    # ADR-0004 owns the policy (DEFAULT:PQ), so a clean scan says nothing about the
+    # NSA's PQC guidance (PP-26-4956). SSG 0.1.83 has no `cnsa` profile for EL9 or
+    # EL10 (checked 2026-12-31), so this runs the DISA STIG profile once and reports
+    # only its crypto rules (crypto-policy, FIPS, approved SSH ciphers/MACs/KEX,
+    # OpenSSL/GnuTLS/Kerberos policy). STIG is FIPS-shaped: it will fail rules our
+    # standard deliberately answers differently (ML-KEM-768 and X25519 hybrids,
+    # a custom policy). Read it for what is left. Nothing here fails the build; the
+    # two failure modes it must not have are a silent skip (a missing profile is
+    # said out loud) and a flaky gate.
+    - name: List the profiles in this release's datastream
+      ansible.builtin.command:
+        argv: [oscap, info, --profiles, "{{ scap_baseline__datastream }}"]
+      register: scap_template__profiles
+      changed_when: false
+
+    - name: Find the STIG profile
+      ansible.builtin.set_fact:
+        scap_template__crypto_profile: >-
+          {{ scap_template__profiles.stdout_lines | map('split', ':') | map('first')
+          | select('match', '^(xccdf_org[.]ssgproject[.]content_profile_)?stig$') | first | default('') }}
+
+    - name: Say that this release has no STIG profile
+      ansible.builtin.debug:
+        msg: >-
+          NO CRYPTO SCAN: {{ scap_baseline__product }} in scap-security-guide {{ scap_baseline__summary.ssg }}
+          has no `stig` profile (profiles: {{ scap_template__profiles.stdout_lines | map('split', ':') | map('first') | list }}).
+          The algorithm settings of this template are checked only by crypto_baseline.yml and clone-verify.
+      when: scap_template__crypto_profile | length == 0
+
+    - name: Scan the template against the STIG profile (report only)
+      ansible.builtin.shell: |
+        out=$(mktemp)
+        oscap xccdf eval --profile "{{ scap_template__crypto_profile }}" \
+          --report /var/lib/scap-baseline/crypto-report.html \
+          "{{ scap_baseline__datastream }}" >"$out" 2>&1
+        rc=$?
+        # 0 = all pass, 2 = some fail; anything else is oscap itself breaking.
+        if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then cat "$out"; exit "$rc"; fi
+        awk '/^Rule/ {r=$2} /^Result/ {print $2, r}' "$out" \
+          | sed 's/xccdf_org.ssgproject.content_rule_//' \
+          | grep -E ' (.*crypto_policy|.*fips|sshd_use_|harden_sshd|.*openssl|.*gnutls|.*kerberos|.*libreswan)' || true
+        rm -f "$out"
+      args:
+        executable: /bin/bash
+      register: scap_template__crypto_scan
+      changed_when: false
+      when: scap_template__crypto_profile | length > 0
+
+    - name: Show the crypto rules of the STIG scan
+      vars:
+        _crypto_fails: "{{ scap_template__crypto_scan.stdout_lines | select('match', '^fail ') | map('regex_replace', '^fail ', '') | list }}"
+        _crypto_passes: "{{ scap_template__crypto_scan.stdout_lines | select('match', '^pass ') | map('regex_replace', '^pass ', '') | list }}"
+      ansible.builtin.debug:
+        msg:
+          - "CRYPTO RULES of the {{ scap_baseline__product }}/{{ scap_template__crypto_profile }} scan (report only, not a gate):
+            {{ _crypto_passes | length }} pass, {{ _crypto_fails | length }} fail"
+          - "fail: {{ _crypto_fails }}"
+          - "pass: {{ _crypto_passes }}"
+      when: scap_template__crypto_profile | length > 0
+
+    - name: Copy the crypto scan report to the controller
+      ansible.builtin.fetch:
+        src: /var/lib/scap-baseline/crypto-report.html
+        dest: "{{ lookup('ansible.builtin.env', 'SCAP_REPORT_DIR') }}/{{ inventory_hostname }}-crypto.html"
+        flat: true
+      when:
+        - scap_template__crypto_profile | length > 0
+        - lookup('ansible.builtin.env', 'SCAP_REPORT_DIR') | length > 0
+
     # The scanner and its content are not part of the template (AWX installs
     # them for the weekly audit); neither are the build's scan results.
     - name: Remove the scanner, its content and the scan results

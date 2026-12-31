@@ -1,0 +1,46 @@
+---
+# Prove what sshd will offer, from `sshd -T`: nothing the crypto standard
+# disallows, and exactly one host key (ECDSA P-384). NSA PP-26-4956 step 2:
+# "remove weaker options", not just add the new ones; a read-back that only
+# checks the hybrid KEX is present passes with every weak default still on.
+#
+# Input (set by the includer):
+#   ssh_assert_lines          the stdout_lines of `sshd -T`
+#   ssh_assert_strict_macs    true where we choose the MAC list (Ubuntu): SHA-1
+#                             MACs fail the build. On EL the system crypto-policy
+#                             still offers hmac-sha1 (see below): reported only.
+#
+# Hard failures are what crypto-standard.yml marks `disallowed`. What it marks
+# `deprecated` (until 2028-06-30) is printed, not failed, so the list is in
+# every build log and shrinks as the deprecation dates pass.
+
+- name: Work out what sshd offers
+  ansible.builtin.set_fact:
+    ssh_assert_kex: "{{ ssh_assert_lines | select('match', '^kexalgorithms ') | first | split(' ') | last | split(',') }}"
+    ssh_assert_ciphers: "{{ ssh_assert_lines | select('match', '^ciphers ') | first | split(' ') | last | split(',') }}"
+    ssh_assert_macs: "{{ ssh_assert_lines | select('match', '^macs ') | first | split(' ') | last | split(',') }}"
+    ssh_assert_hostkeys: "{{ ssh_assert_lines | select('match', '^hostkey ') | list }}"
+
+- name: Fail on what the crypto standard disallows
+  ansible.builtin.assert:
+    that:
+      - ssh_assert_kex | select('search', 'sha1$|^diffie-hellman-group1-') | list | length == 0
+      - ssh_assert_ciphers | select('search', 'cbc|3des|arcfour|blowfish|cast128') | list | length == 0
+      - ssh_assert_macs | select('search', 'md5|umac-64|ripemd') | list | length == 0
+      - (not (ssh_assert_strict_macs | default(false))) or (ssh_assert_macs | select('search', 'sha1') | list | length == 0)
+      - ssh_assert_hostkeys == ['hostkey /etc/ssh/ssh_host_ecdsa_key']
+    fail_msg: >-
+      sshd would offer an algorithm the crypto standard disallows, or a host key other than
+      ECDSA P-384. kex: {{ ssh_assert_kex | join(',') }}; ciphers: {{ ssh_assert_ciphers | join(',') }};
+      macs: {{ ssh_assert_macs | join(',') }}; host keys: {{ ssh_assert_hostkeys }}
+    quiet: true
+
+# Loud, not silent. On EL the crypto-policy DEFAULT still lists hmac-sha1 MACs;
+# removing HMAC-SHA1 policy-wide would also drop Kerberos aes*-cts-hmac-sha1-96,
+# which IdM enrolment uses, so it needs a scoped (SSH-only) policy and a decision.
+- name: List what is still offered although the crypto standard deprecates or disallows it
+  ansible.builtin.debug:
+    msg:
+      - "CRYPTO STANDARD DEVIATIONS in sshd (build is not failed on these):"
+      - "  disallowed, still offered: {{ ssh_assert_macs | select('search', 'sha1') | list }}"
+      - "  deprecated, still offered: {{ (ssh_assert_kex | select('search', '^diffie-hellman-group(14|16|18)|^ecdh-sha2-nistp256') | list) }}"

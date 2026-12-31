@@ -13,3 +13,5 @@
 - Shared build variables live in `variables.auto.pkrvars.hcl` at repo root.
 - RHEL builds are DISABLED since 2026-12-31 (the Red Hat Developer subscription expired). When they are re-enabled, they register against Red Hat Network (RHN) using credentials from Vault (`secret/data/packer` for Packer `vault()`, `secret/packer` for Vault CLI access).
 - RHEL/Rocky 8 uses Python 3.9 in the guest image for Ansible compatibility; keep ansible-core at 2.15.
+- Crypto standard (NSA PP-26-4956, `homelab.documentation/standards/CRYPTO_STANDARD.md`): a clone's only SSH host key is ECDSA P-384, made at first boot by `homelab-ssh-hostkeys.service`; it must order after both `cloud-init.service` and `cloud-init-network.service` (cloud-init 24.3+ renamed the unit). `ssh_assert_algorithms.yml` and `tests/clone-verify.py` fail the build on a disallowed algorithm and print the standard's deviations that are still offered.
+- Ubuntu 26.04 (`builds/linux/ubuntu/26.04-cloud`, base 9320, template 9321) is cloud-only and has no SCAP content yet; it reuses the 24.04 playbook. sudo-rs and uutils are the 26.04 defaults.

@@ -87,6 +87,7 @@ serially, so every badge above reflects the weekly run too.
 | Rocky 9 cloud | [![template-rocky-9-cloud](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-9-cloud.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-9-cloud.yml) |
 | Rocky 10 cloud | [![template-rocky-10-cloud](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-10-cloud.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-10-cloud.yml) |
 | Ubuntu 24.04 cloud | [![template-ubuntu-24.04-cloud](https://github.com/dewab-org/homelab-packer/actions/workflows/template-ubuntu-24.04-cloud.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-ubuntu-24.04-cloud.yml) |
+| Ubuntu 26.04 cloud | [![template-ubuntu-26.04-cloud](https://github.com/dewab-org/homelab-packer/actions/workflows/template-ubuntu-26.04-cloud.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-ubuntu-26.04-cloud.yml) |
 | Windows Server 2022 Core ISO | [![template-windows-2022-core-iso](https://github.com/dewab-org/homelab-packer/actions/workflows/template-windows-2022-core-iso.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-windows-2022-core-iso.yml) |
 | Windows Server 2022 Desktop ISO | [![template-windows-2022-desktop-experience-iso](https://github.com/dewab-org/homelab-packer/actions/workflows/template-windows-2022-desktop-experience-iso.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-windows-2022-desktop-experience-iso.yml) |
 | Windows Server 2025 Core ISO | [![template-windows-2025-core-iso](https://github.com/dewab-org/homelab-packer/actions/workflows/template-windows-2025-core-iso.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-windows-2025-core-iso.yml) |
@@ -158,6 +159,7 @@ unambiguous.
 - `builds/linux/rocky/{8,9,10}-cloud`: Rocky cloud-image (GenericCloud qcow2) builds.
 - `builds/linux/ubuntu/24.04-iso`: Ubuntu 24.04 autoinstall (ISO) build.
 - `builds/linux/ubuntu/24.04-cloud`: Ubuntu 24.04 cloud-image build.
+- `builds/linux/ubuntu/26.04-cloud`: Ubuntu 26.04 LTS cloud-image build (OpenSSH 10.2 and OpenSSL 3.5: ML-KEM hybrids in SSH and TLS). Shares the Ubuntu playbook in `24.04-iso/ansible`.
 - `builds/windows/windows-server-{2022,2025}-{core,desktop-experience}-iso`: Windows Server ISO builds (Core = image index 1, Desktop Experience = index 2) — the maintained Windows path since the VHD-based cloud builds were retired on 2026-09-13.
 - `builds/windows/windows-10-iso`: Windows 10 ISO stub.
 - `ca/`: Custom CA certificates applied by Linux configure playbooks.
@@ -309,7 +311,7 @@ a fresh VM from the template actually exposes, from the network.
    negotiate with, every one of them "finds nothing". When the upstream
    `ssh-server-enumeration` probe gets no handshake, the scan records a
    `homelab-ssh-javascript-blind` result (high, with nuclei's own reason) in
-   place of a clean pass. Ubuntu 24.04 is in that state today (ETM-only MACs)
+   place of a clean pass. Ubuntu 24.04 and 26.04 are in that state today (ETM-only MACs)
    and is an accepted, dated exception.
 
 Findings at `medium`+ fail the clone unless listed in
@@ -455,6 +457,39 @@ flowchart TD
   - RHEL 8/9/10 ISO: 9108/9109/9110; cloud-base: 9128/9129/9130; cloud: 9138/9139/9140
   - Rocky 8/9/10 ISO: 9208/9209/9210; cloud-base: 9228/9229/9230; cloud: 9238/9239/9240
   - Ubuntu 24.04 ISO/autoinstall: 9301; cloud-base: 9310; cloud: 9311
+  - Ubuntu 26.04 cloud-base: 9320; cloud: 9321 (no ISO build)
+
+### Crypto hardening (NSA PP-26-4956, 2026-12-31)
+
+What every Linux clone must be, and where each part is proven:
+
+- **One SSH host key: ECDSA P-384.** `ssh-keygen` and cloud-init both default ECDSA to
+  256 bits, and `sshd-keygen` / `ssh-keygen -A` recreate Ed25519 and RSA, so
+  `tasks/ssh_hostkeys.yml` installs a first-boot unit (`homelab-ssh-hostkeys`) that runs
+  after cloud-init and before sshd, removes every other host key type, and makes the
+  P-384 key (then `restorecon`s it on SELinux). It runs once per clone, so a key and the
+  step-ca host certificate over it are never replaced on a running host. The standard
+  bans new P-256 and Ed25519 keys from 2027-03-31.
+- **Read back what sshd still offers, not only that the hybrid KEX is present.**
+  `tasks/ssh_assert_algorithms.yml` fails the build on anything the crypto standard
+  marks disallowed (SHA-1 KEX, CBC and 3DES ciphers, MD5 MACs, any host key other than
+  ECDSA), and on Ubuntu (our own lists) on SHA-1 MACs too. `crypto_baseline.yml` does
+  the same for the OpenSSL policy (below TLS 1.2, or a pure non-hybrid ML-KEM group).
+  clone-verify repeats it against the **running clone**: the host key files, what
+  `ssh-keyscan` is offered over loopback, and `sshd -T`.
+- **Known deviations are printed, not hidden.** The EL `DEFAULT` crypto-policy still
+  offers `hmac-sha1` SSH MACs and, for TLS 1.2, RSA key exchange and CBC suites, all
+  of which crypto-standard.yml disallows. Removing HMAC-SHA1 policy-wide would also drop
+  Kerberos `aes*-cts-hmac-sha1-96` (IdM enrolment), so it needs a scoped, SSH/TLS-only
+  policy module and a decision. Until then every build log lists them ("CRYPTO
+  STANDARD DEVIATIONS") and clone-verify logs the SSH ones.
+- **SCAP crypto report (informational).** SSG 0.1.83 has no `cnsa` profile for EL9 or
+  EL10, so after the CIS gate `scap_baseline.yml` runs the DISA `stig` profile once,
+  prints only its crypto rules (crypto-policy, FIPS, approved SSH algorithms, OpenSSL,
+  GnuTLS, Kerberos) and copies the HTML report to `SCAP_REPORT_DIR`. STIG is
+  FIPS-shaped, so it fails rules our standard answers differently; read it for the
+  rest. It never fails a build, and a release without the profile says so in the log
+  instead of skipping quietly.
 
 ### Windows VMID map
 
