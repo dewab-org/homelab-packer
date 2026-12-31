@@ -9,8 +9,11 @@
 # - EL10: DEFAULT already includes them; make sure NO-PQ is not set.
 # - EL8: OpenSSH 8.0 and OpenSSL 1.1.1 have no ML-KEM. Left on DEFAULT
 #   (registered exception in homelab.documentation standards/EXCEPTIONS.md).
-# - All: no new RSA host keys (crypto-standard: rsa deprecated, "no new RSA
-#   keys"). Clones generate Ed25519 and ECDSA only.
+# - All: a clone's only SSH host key is ECDSA P-384, made on first boot by
+#   ssh_hostkeys.yml (NSA PP-26-4956 and crypto standard 2.0.0: no RSA, P-256
+#   or Ed25519 host keys).
+# - All: sshd and OpenSSL are read back for what they still OFFER, not only
+#   for the hybrid being present (ssh_assert_algorithms.yml, TLS block below).
 
 # The ISO playbooks run with gather_facts: false (the cloud ones gather their
 # own); this file needs ansible_distribution_major_version, and fails on the
@@ -65,47 +68,56 @@
   failed_when: "'X25519MLKEM768' not in crypto_baseline_groups.stdout"
   when: crypto_baseline_pq
 
-# --- SSH host keys: Ed25519 and ECDSA only --------------------------------
+# --- SSH host key: ECDSA P-384 only ----------------------------------------
 
-# cloud-init generates the clone's host keys on first boot.
-- name: Generate only Ed25519 and ECDSA host keys on clones (cloud-init)
+# cloud-init generates the clone's host keys on first boot, ECDSA at 256 bits
+# (it has no key-size setting); homelab-ssh-hostkeys replaces that with P-384
+# and removes any other type. Asking cloud-init for ECDSA alone keeps a key in
+# place for anything that runs before that unit.
+- name: Generate only an ECDSA host key on clones (cloud-init)
   ansible.builtin.copy:
     dest: /etc/cloud/cloud.cfg.d/98-ssh-host-key-types.cfg
     owner: root
     group: root
     mode: "0644"
     content: |
-      # Managed by homelab.packer: no new RSA host keys (ADR-0004).
-      ssh_genkeytypes: [ed25519, ecdsa]
+      # Managed by homelab.packer: ECDSA only; P-384 is made by
+      # homelab-ssh-hostkeys.service (ADR-0004, NSA PP-26-4956).
+      ssh_genkeytypes: [ecdsa]
 
 # Read back with cloud-init's own loader and interpreter (its shebang: on
-# EL8 that is platform-python, not the python3 on PATH).
+# EL8 that is platform-python, not the python3 on PATH; Ubuntu 26.04 writes
+# `#! /usr/bin/python3` with a space, so the interpreter is parsed, not quoted whole).
 - name: Read back cloud-init's effective ssh_genkeytypes
-  ansible.builtin.shell: >-
-    "$(sed -n '1s/^#!//p' "$(command -v cloud-init)")" -c
-    "from cloudinit import util;
-    print(sorted(util.read_conf_with_confd('/etc/cloud/cloud.cfg').get('ssh_genkeytypes')))"
+  ansible.builtin.shell: |
+    py=$(sed -n '1s/^#![[:space:]]*//p' "$(command -v cloud-init)" | awk '{print $1}')
+    [ -n "$py" ] || { echo "no interpreter in cloud-init's shebang" >&2; exit 1; }
+    "$py" -c "from cloudinit import util; print(sorted(util.read_conf_with_confd('/etc/cloud/cloud.cfg').get('ssh_genkeytypes')))"
   register: crypto_baseline_genkeytypes
   changed_when: false
-  failed_when: crypto_baseline_genkeytypes.stdout | trim != "['ecdsa', 'ed25519']"
+  failed_when: crypto_baseline_genkeytypes.stdout | trim != "['ecdsa']"
 
-# sshd-keygen@ would otherwise create a missing RSA key when sshd starts.
-- name: Mask RSA host key generation by sshd-keygen
+# sshd-keygen@ would otherwise create a missing RSA or Ed25519 key when sshd
+# starts (ecdsa stays: homelab-ssh-hostkeys has already made that key by then).
+- name: Mask RSA and Ed25519 host key generation by sshd-keygen
   ansible.builtin.systemd:
-    name: sshd-keygen@rsa.service
+    name: "sshd-keygen@{{ item }}.service"
     masked: true
+  loop: [rsa, ed25519]
+
+- name: Make the first-boot ECDSA P-384 host key
+  ansible.builtin.import_tasks: ssh_hostkeys.yml
 
 # EL9/10 ship every HostKey line commented out (= all default types); list
-# the two we keep so sshd neither offers nor looks for an RSA key.
-- name: Offer only Ed25519 and ECDSA host keys (EL9/EL10 drop-in)
+# the one we keep so sshd neither offers nor looks for an RSA or Ed25519 key.
+- name: Offer only the ECDSA host key (EL9/EL10 drop-in)
   ansible.builtin.copy:
     dest: /etc/ssh/sshd_config.d/40-host-keys.conf
     owner: root
     group: root
     mode: "0600"
     content: |
-      # Managed by homelab.packer: no RSA host key (ADR-0004).
-      HostKey /etc/ssh/ssh_host_ed25519_key
+      # Managed by homelab.packer: one ECDSA P-384 host key (ADR-0004, NSA PP-26-4956).
       HostKey /etc/ssh/ssh_host_ecdsa_key
   when: ansible_distribution_major_version != '8'
 
@@ -128,3 +140,59 @@
     or (crypto_baseline_pq and
         'mlkem768x25519-sha256' not in (crypto_baseline_sshd.stdout_lines
           | select('match', '^kexalgorithms ') | first | default('') | split(' ') | last | split(',')))
+
+# Not just "the hybrid is offered": nothing the standard disallows is, and the
+# one host key is ECDSA (ssh_assert_algorithms.yml explains the lists).
+- name: Assert on the algorithms sshd offers and its host key
+  ansible.builtin.include_tasks: ssh_assert_algorithms.yml
+  vars:
+    ssh_assert_lines: "{{ crypto_baseline_sshd.stdout_lines }}"
+    ssh_assert_strict_macs: false
+
+# --- OpenSSL / TLS: what the system policy still allows --------------------
+
+- name: Read the OpenSSL back-end of the crypto-policy
+  ansible.builtin.command: cat /etc/crypto-policies/back-ends/opensslcnf.config
+  register: crypto_baseline_openssl
+  changed_when: false
+  when: crypto_baseline_pq
+
+# Hard failures: below TLS 1.2, or a pure (non-hybrid) ML-KEM group. The
+# standard requires hybrid; a pure group in the policy would be offered first.
+- name: Fail on TLS settings the crypto standard disallows
+  vars:
+    _groups_line: "{{ crypto_baseline_openssl.stdout_lines | select('match', '^Groups') | first }}"
+    _group_names: "{{ _groups_line | regex_findall('[A-Za-z0-9_]+') | map('lower') | list }}"
+  ansible.builtin.assert:
+    that:
+      - crypto_baseline_openssl.stdout_lines | select('match', '^TLS\.MinProtocol *= *TLSv1\.[23]$') | list | length == 1
+      - _group_names | select('in', ['mlkem512', 'mlkem768', 'mlkem1024']) | list | length == 0
+    fail_msg: >-
+      The OpenSSL policy allows a protocol below TLS 1.2 or a pure ML-KEM group
+      (crypto standard: hybrid only). {{ crypto_baseline_openssl.stdout_lines }}
+    quiet: true
+  when: crypto_baseline_pq
+
+# Loud, not silent: the standard lists RSA key exchange and CBC as disallowed
+# for TLS, and the EL DEFAULT policy still enables both for TLS 1.2. Removing
+# them policy-wide would also reach Kerberos (IdM enrolment), so this needs a
+# scoped (TLS-only) policy module and a decision; until then it is counted.
+- name: Count the TLS 1.2 suites the policy still enables
+  ansible.builtin.shell: |
+    ciphers=$(openssl ciphers -v 'PROFILE=SYSTEM')
+    echo "RSA key exchange suites: $(echo "$ciphers" | grep -c 'Kx=RSA ' || true)"
+    echo "CBC suites: $(echo "$ciphers" | grep -E -c 'Enc=(AES|CAMELLIA|ARIA)\(' || true)"
+    echo "SHA-1 MAC suites: $(echo "$ciphers" | grep -c 'Mac=SHA1' || true)"
+  args:
+    executable: /bin/bash
+  register: crypto_baseline_tls_counts
+  changed_when: false
+  when: crypto_baseline_pq
+
+- name: Report the TLS deviations from the crypto standard
+  ansible.builtin.debug:
+    msg:
+      - "CRYPTO STANDARD DEVIATIONS in OpenSSL TLS 1.2 (build is not failed on these):"
+      - "  {{ crypto_baseline_tls_counts.stdout_lines | join(', ') }}"
+      - "  standard: RSA key exchange and CBC are disallowed; SHA-1 MACs are disallowed"
+  when: crypto_baseline_pq

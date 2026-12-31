@@ -1,0 +1,101 @@
+---
+# The clone's SSH host key: one ECDSA P-384 key and nothing else.
+#
+# NSA PP-26-4956 (Dec 2026) and crypto standard 2.0.0 (homelab.documentation)
+# take P-256 and Ed25519 off the approved list: no new ones from 2027-03-31.
+# ssh-keygen and cloud-init both default ECDSA to 256 bits and cannot be told
+# otherwise, and sshd-keygen / `ssh-keygen -A` would create Ed25519 and RSA
+# again, so a first-boot unit owns the host key. Shared by the EL
+# (crypto_baseline.yml) and Ubuntu (ssh_crypto_debian.yml) playbooks.
+#
+# First boot only (the done-marker): a key is never replaced on a running
+# host, so the step-ca host certificate signed over it stays valid.
+#
+# Ordering: after cloud-init's network stage (its cc_ssh module deletes and
+# regenerates host keys), before anything that starts sshd. DefaultDependencies=no because
+# Ubuntu's ssh.socket is itself ordered before basic.target; the defaults
+# would put this unit after basic.target and make a cycle.
+
+- name: Install the host key generator
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/homelab-ssh-hostkeys
+    owner: root
+    group: root
+    mode: "0755"
+    content: |
+      #!/bin/sh
+      # Installed by homelab.packer (tasks/ssh_hostkeys.yml).
+      set -eu
+      key=/etc/ssh/ssh_host_ecdsa_key
+      bits() { ssh-keygen -l -f "$1" 2>/dev/null | cut -d' ' -f1; }
+
+      # Every other host key type goes, with any certificate over it.
+      for t in rsa ed25519 dsa; do
+        rm -f "/etc/ssh/ssh_host_${t}_key" "/etc/ssh/ssh_host_${t}_key.pub" \
+          "/etc/ssh/ssh_host_${t}_key-cert.pub"
+      done
+
+      # cloud-init generates ECDSA at the 256-bit default: replace it.
+      if [ ! -s "$key" ] || [ "$(bits "$key.pub")" != 384 ]; then
+        rm -f "$key" "$key.pub" "$key-cert.pub"
+        ssh-keygen -q -t ecdsa -b 384 -N '' -C "root@$(hostname)" -f "$key"
+      fi
+
+      # A key written here gets the directory's label, not sshd_key_t; sshd
+      # cannot read it under SELinux until it is restored.
+      if command -v restorecon >/dev/null 2>&1; then
+        restorecon -F "$key" "$key.pub"
+      fi
+
+      if [ "$(bits "$key.pub")" != 384 ]; then
+        logger -t homelab-ssh-hostkeys "host key is not ECDSA P-384"
+        exit 1
+      fi
+      touch /var/lib/homelab-ssh-hostkeys.done
+      logger -t homelab-ssh-hostkeys "SSH host key is ECDSA P-384"
+
+- name: Install the host key unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/homelab-ssh-hostkeys.service
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Installed by homelab.packer (tasks/ssh_hostkeys.yml).
+      [Unit]
+      Description=Generate the ECDSA P-384 SSH host key (first boot)
+      DefaultDependencies=no
+      ConditionPathExists=!/var/lib/homelab-ssh-hostkeys.done
+      # cloud-init 24.3+ renamed cloud-init.service to cloud-init-network.service (no
+      # alias): a name that does not exist is ignored by After=, so list both. On
+      # Ubuntu 26.04 only the first was here and this unit raced cloud-init, whose ssh
+      # module then deleted the P-384 key and made a 256-bit one.
+      After=local-fs.target cloud-init.service cloud-init-network.service
+      Before=sshd.service ssh.service ssh.socket sshd-keygen.target
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/homelab-ssh-hostkeys
+      RemainAfterExit=yes
+
+      [Install]
+      WantedBy=multi-user.target
+
+# Enabled, not started: the template carries no host key (common_cleanup.yml
+# removes them) and no done-marker, so every clone runs it once.
+- name: Enable the host key unit
+  ansible.builtin.systemd:
+    name: homelab-ssh-hostkeys.service
+    enabled: true
+    daemon_reload: true
+
+# Enabled means this symlink exists; read the filesystem, not the exit code.
+- name: Read the unit's enablement back
+  ansible.builtin.stat:
+    path: /etc/systemd/system/multi-user.target.wants/homelab-ssh-hostkeys.service
+  register: ssh_hostkeys_enabled
+  failed_when: not (ssh_hostkeys_enabled.stat.exists and ssh_hostkeys_enabled.stat.islnk)
+
+- name: Check the generator parses
+  ansible.builtin.command: sh -n /usr/local/sbin/homelab-ssh-hostkeys
+  changed_when: false

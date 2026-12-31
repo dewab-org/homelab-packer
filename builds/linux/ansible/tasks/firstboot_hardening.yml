@@ -90,7 +90,10 @@
       # sshd-keygen have run, and the rollback then keeps 90-packer.conf.
       # cloud-init.service is itself ordered before sshd-keygen, so ordering
       # this unit before it would be a cycle.
-      After=cloud-init.service sshd-keygen.target
+      # homelab-ssh-hostkeys makes the one (ECDSA P-384) host key; a missing
+      # unit name in After= is ignored, so the order holds wherever it is absent.
+      # (cloud-init 24.3+ calls its network stage cloud-init-network.service, not cloud-init.service.)
+      After=cloud-init.service cloud-init-network.service sshd-keygen.target homelab-ssh-hostkeys.service
       Before=sshd.service
 
       [Service]

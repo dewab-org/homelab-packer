@@ -459,7 +459,8 @@ FALLBACK_HYBRID_KEX = "sntrup761x25519-sha512"
 
 
 def verify_crypto_baseline(ip, key_path):
-    """Linux clones: hybrid PQ key exchange and no RSA host key (ADR-0004).
+    """Linux clones: hybrid PQ key exchange, one ECDSA P-384 host key, and no
+    algorithm the crypto standard disallows (ADR-0004, NSA PP-26-4956).
 
     The KEX is read from the clone's own running sshd over loopback, not from
     this runner: the runner's OpenSSH (Ubuntu 24.04: 9.6) has no ML-KEM and
@@ -471,6 +472,14 @@ def verify_crypto_baseline(ip, key_path):
         ". /etc/os-release; echo \"OS=$ID ${VERSION_ID%%.*}\"; "
         "echo \"POLICY=$(update-crypto-policies --show 2>/dev/null)\"; "
         "ls /etc/ssh/ssh_host_rsa_key >/dev/null 2>&1 && echo RSA_HOSTKEY_PRESENT; "
+        # Every host key on disk (type and size), and what the running sshd
+        # actually offers a client: the scan is the proof, the files are the cause.
+        "for f in /etc/ssh/ssh_host_*_key.pub; do echo \"HOSTKEY_FILE $(ssh-keygen -l -f $f)\"; done; "
+        "ssh-keyscan -T 5 -t ecdsa,ed25519,rsa 127.0.0.1 2>/dev/null "
+        "| awk '$1 !~ /^#/ {print \"HOSTKEY_OFFER\", $2}'; "
+        "echo \"HOSTKEY_UNIT=$(systemctl is-active homelab-ssh-hostkeys.service)\"; "
+        "test -f /var/lib/homelab-ssh-hostkeys.done && echo HOSTKEY_DONE; "
+        "sudo -n sshd -T 2>/dev/null | grep -E '^(kexalgorithms|ciphers|macs) '; "
         "ssh -Q kex | grep -qx mlkem768x25519-sha256 && echo HAS_MLKEM; "
         "ssh -Q kex | grep -qx sntrup761x25519-sha512 && echo HAS_SNTRUP; "
         "ssh -v -o BatchMode=yes -o StrictHostKeyChecking=no "
@@ -487,13 +496,45 @@ def verify_crypto_baseline(ip, key_path):
     policy = next((line[7:] for line in out.splitlines() if line.startswith("POLICY=")), "")
     if "RSA_HOSTKEY_PRESENT" in out:
         fails.append("clone generated an RSA host key (template must not: ADR-0004)")
+    lines = out.splitlines()
+    files = [line.split(None, 1)[1] for line in lines if line.startswith("HOSTKEY_FILE ")]
+    offers = sorted({line.split()[1] for line in lines if line.startswith("HOSTKEY_OFFER ")})
+    # "384 SHA256:... root@host (ECDSA)": one file, 384 bits, ECDSA.
+    if len(files) != 1 or not (files[0].startswith("384 ") and files[0].rstrip().endswith("(ECDSA)")):
+        fails.append(f"host keys on disk are {files or 'none'}, expected only one ECDSA 384-bit key "
+                     "(NSA PP-26-4956: no RSA, P-256 or Ed25519 host keys)")
+    if offers != ["ecdsa-sha2-nistp384"]:
+        fails.append(f"sshd offers host key types {offers or 'none'}, expected only ecdsa-sha2-nistp384")
+    if "HOSTKEY_UNIT=active" not in out or "HOSTKEY_DONE" not in out:
+        fails.append("homelab-ssh-hostkeys.service did not run on first boot "
+                     f"({next((x for x in lines if x.startswith('HOSTKEY_UNIT=')), 'HOSTKEY_UNIT=?')})")
+    # What the live daemon negotiates for algorithm lists: nothing disallowed.
+    # Ubuntu builds the MAC list from our own set, so SHA-1 MACs fail there; on EL
+    # the system policy still offers hmac-sha1, which is logged, not failed.
+    def listed(name):
+        return next((line.split(None, 1)[1].split(",") for line in lines
+                     if line.startswith(name + " ")), [])
+    kexes, ciphers, macs = listed("kexalgorithms"), listed("ciphers"), listed("macs")
+    if not (kexes and ciphers and macs):
+        fails.append("could not read the clone's sshd algorithm lists (sudo -n sshd -T)")
+    bad = ([f"kex {k}" for k in kexes if k.endswith("sha1") or k.startswith("diffie-hellman-group1-")]
+           + [f"cipher {c}" for c in ciphers
+              if any(w in c for w in ("cbc", "3des", "arcfour", "blowfish", "cast128"))]
+           + [f"mac {m}" for m in macs if any(w in m for w in ("md5", "umac-64", "ripemd"))])
+    sha1_macs = [m for m in macs if "sha1" in m]
+    if sha1_macs and os_id == "ubuntu":
+        bad += [f"mac {m}" for m in sha1_macs]
+    if bad:
+        fails.append("sshd on the clone offers algorithms the crypto standard disallows: " + ", ".join(bad))
+    if sha1_macs and os_id != "ubuntu":
+        log(f"    crypto standard deviation (not failed): sshd still offers {', '.join(sha1_macs)}")
     expected = (PQ_KEX if "HAS_MLKEM" in out
                 else FALLBACK_HYBRID_KEX if "HAS_SNTRUP" in out else "")
     if expected and kex != expected:
         fails.append(f"sshd negotiates '{kex or 'nothing'}', expected {expected} "
                      f"({os_id} {major}, crypto-policy {policy or 'n/a'})")
     if not fails:
-        log(f"    crypto OK: policy {policy}, kex {kex}, no RSA host key")
+        log(f"    crypto OK: policy {policy}, kex {kex}, host key {files[0] if files else '?'}")
     return fails
 
 

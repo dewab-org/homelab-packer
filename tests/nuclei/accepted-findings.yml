@@ -24,9 +24,10 @@
 # nuclei release adds ETM MACs (re-test with the probe), or replace the gap
 # with ssh-audit.
 - templateId: homelab-ssh-javascript-blind
-  os: "ubuntu 24"
+  os: "ubuntu (24|26)"
   port: 22
   reason: >-
     nuclei's SSH client has no ETM MAC and the Ubuntu baseline allows only ETM
-    MACs; the JavaScript SSH checks cannot run against it (found 2026-12-09).
+    MACs; the JavaScript SSH checks cannot run against it (found 2026-12-09 on
+    24.04; 26.04 has the same MAC list).
   reviewBy: "2027-03-09"

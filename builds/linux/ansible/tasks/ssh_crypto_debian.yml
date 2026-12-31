@@ -7,7 +7,8 @@
 # Each list is intersected with what this OpenSSH supports (ssh -Q), so the
 # names an older sshd does not know are dropped instead of stopping sshd.
 # Ubuntu 24.04 ships OpenSSH 9.6: best hybrid sntrup761 (ML-KEM is 9.9+).
-# Also: no new RSA host keys (Ed25519 and ECDSA only).
+# Also: the clone's only host key is ECDSA P-384 (ssh_hostkeys.yml), and what
+# sshd still offers is asserted, not only that the hybrid KEX is present.
 
 - name: Read what this OpenSSH supports
   ansible.builtin.command:
@@ -57,28 +58,34 @@
       KexAlgorithms {{ ssh_crypto_kex | join(',') }}
       Ciphers {{ ssh_crypto_ciphers | join(',') }}
       MACs {{ ssh_crypto_macs | join(',') }}
-      # No RSA host key.
-      HostKey /etc/ssh/ssh_host_ed25519_key
+      # One ECDSA P-384 host key, made on first boot (ssh_hostkeys.yml).
       HostKey /etc/ssh/ssh_host_ecdsa_key
 
-- name: Generate only Ed25519 and ECDSA host keys on clones (cloud-init)
+# cloud-init makes ECDSA at 256 bits (no size setting); homelab-ssh-hostkeys
+# replaces it with P-384 and removes any other type. ECDSA alone keeps a key in
+# place for anything that runs before that unit.
+- name: Generate only an ECDSA host key on clones (cloud-init)
   ansible.builtin.copy:
     dest: /etc/cloud/cloud.cfg.d/98-ssh-host-key-types.cfg
     owner: root
     group: root
     mode: "0644"
     content: |
-      # Managed by homelab.packer: no new RSA host keys (ADR-0004).
-      ssh_genkeytypes: [ed25519, ecdsa]
+      # Managed by homelab.packer: ECDSA only; P-384 is made by
+      # homelab-ssh-hostkeys.service (ADR-0004, NSA PP-26-4956).
+      ssh_genkeytypes: [ecdsa]
+
+- name: Make the first-boot ECDSA P-384 host key
+  ansible.builtin.import_tasks: ssh_hostkeys.yml
 
 - name: Read back cloud-init's effective ssh_genkeytypes
-  ansible.builtin.shell: >-
-    "$(sed -n '1s/^#!//p' "$(command -v cloud-init)")" -c
-    "from cloudinit import util;
-    print(sorted(util.read_conf_with_confd('/etc/cloud/cloud.cfg').get('ssh_genkeytypes')))"
+  ansible.builtin.shell: |
+    py=$(sed -n '1s/^#![[:space:]]*//p' "$(command -v cloud-init)" | awk '{print $1}')
+    [ -n "$py" ] || { echo "no interpreter in cloud-init's shebang" >&2; exit 1; }
+    "$py" -c "from cloudinit import util; print(sorted(util.read_conf_with_confd('/etc/cloud/cloud.cfg').get('ssh_genkeytypes')))"
   register: ssh_crypto_genkeytypes
   changed_when: false
-  failed_when: ssh_crypto_genkeytypes.stdout | trim != "['ecdsa', 'ed25519']"
+  failed_when: ssh_crypto_genkeytypes.stdout | trim != "['ecdsa']"
 
 # Ubuntu 24.04 socket-activates ssh, so /run/sshd (a tmpfs path) only exists
 # once a connection has started sshd; sshd -T refuses to run without it.
@@ -99,3 +106,10 @@
     ('kexalgorithms ' ~ (ssh_crypto_kex | join(','))) not in ssh_crypto_effective.stdout_lines
     or ('macs ' ~ (ssh_crypto_macs | join(','))) not in ssh_crypto_effective.stdout_lines
     or (ssh_crypto_effective.stdout_lines | select('match', '^hostkey .*rsa') | list | length > 0)
+
+# Our lists, so SHA-1 MACs fail here too (strict); and exactly one host key.
+- name: Assert on the algorithms sshd offers and its host key
+  ansible.builtin.include_tasks: ssh_assert_algorithms.yml
+  vars:
+    ssh_assert_lines: "{{ ssh_crypto_effective.stdout_lines }}"
+    ssh_assert_strict_macs: true
