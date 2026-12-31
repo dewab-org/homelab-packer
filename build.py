@@ -259,13 +259,15 @@ def scratch_vm_id(vm_id: str) -> str:
 
 def generate_build_ssh_keypair() -> tuple[str, str, Path]:
     tmpdir = Path(tempfile.mkdtemp(prefix="packer-ssh-key-"))
-    key_path = tmpdir / "id_ed25519"
+    key_path = tmpdir / "id_ecdsa"
     subprocess.check_call(
         [
             "ssh-keygen",
             "-q",
             "-t",
-            "ed25519",
+            "ecdsa",
+            "-b",
+            "384",
             "-N",
             "",
             "-f",

@@ -556,7 +556,7 @@ def verify_template(prox, node_default, tmpl, storage):
 
     keydir = tempfile.mkdtemp()
     key_path = os.path.join(keydir, "k")
-    subprocess.run(["ssh-keygen", "-t", "ed25519", "-f", key_path, "-N", "", "-q"], check=True)
+    subprocess.run(["ssh-keygen", "-t", "ecdsa", "-b", "384", "-f", key_path, "-N", "", "-q"], check=True)
     pub = Path(key_path + ".pub").read_text().strip()
 
     created = False
