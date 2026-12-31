@@ -37,6 +37,11 @@
 - name: Post-quantum crypto-policy and SSH host key types
   ansible.builtin.import_tasks: crypto_baseline.yml
 
+# Before the SCAP baseline so the audit sees the final sshd configuration, and
+# before the host keys go (the role runs sshd -t, which needs one).
+- name: Trust the SSH user CA (ADR-0013)
+  ansible.builtin.import_tasks: ssh_user_ca.yml
+
 - name: Remove what the templates do not ship (Cockpit, Insights, desktop helpers)
   ansible.builtin.import_tasks: remove_unneeded.yml
 

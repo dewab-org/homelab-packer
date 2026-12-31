@@ -1,0 +1,22 @@
+---
+# Trust the step-ca SSH user CA in the template (ADR-0013), with the same role
+# the running hosts get from AWX (roles/ssh_user_ca in homelab.awx-automations,
+# fetched at the pinned commit by scap_roles.py). Only public material goes in:
+# the CA public key, the principals files and the sshd drop-in. authorized_keys
+# is untouched. The host certificate is NOT baked in: it belongs to one host's
+# own keys, which are regenerated on every clone (ssh_hostkeys.yml), and
+# configure-ssh-host-cert signs them after the clone exists.
+#
+# The accounts do not exist yet (cloud-init creates them on the clone), so the
+# role writes the principals files for every wanted account.
+- name: Trust the SSH user CA
+  ansible.builtin.include_role:
+    name: ssh_user_ca
+  vars:
+    ssh_user_ca_require_accounts: false
+
+# The role reads sshd -T back itself; this proves the template ships it.
+- name: Prove the template carries the user CA trust
+  ansible.builtin.command:
+    argv: [grep, -rqE, "^TrustedUserCAKeys /etc/ssh/step_user_ca.pub$", /etc/ssh/sshd_config.d/]
+  changed_when: false

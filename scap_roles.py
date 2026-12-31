@@ -30,6 +30,7 @@ GITHUB_HOST_KEY = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0Sd
 REQUIRED = {
     "scap_remediate": ["tasks/main.yml", "defaults/main.yml"],
     "scap_baseline": ["tasks/main.yml", "vars/main.yml", "files/tailoring"],
+    "ssh_user_ca": ["tasks/main.yml", "defaults/main.yml", "templates/sshd-user-ca.conf.j2"],
 }
 
 
