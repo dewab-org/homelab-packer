@@ -11,5 +11,5 @@
 - ISO handling: `iso_file` (Proxmox storage reference) takes precedence; otherwise use `iso_url` and `iso_checksum` when defined.
 - Ansible playbooks are named `ansible/configure.yml` under each build directory.
 - Shared build variables live in `variables.auto.pkrvars.hcl` at repo root.
-- RHEL builds register against Red Hat Network (RHN) using credentials from Vault (`secret/data/packer` for Packer `vault()`, `secret/packer` for Vault CLI access).
+- RHEL builds are DISABLED since 2026-12-31 (the Red Hat Developer subscription expired). When they are re-enabled, they register against Red Hat Network (RHN) using credentials from Vault (`secret/data/packer` for Packer `vault()`, `secret/packer` for Vault CLI access).
 - RHEL/Rocky 8 uses Python 3.9 in the guest image for Ansible compatibility; keep ansible-core at 2.15.
