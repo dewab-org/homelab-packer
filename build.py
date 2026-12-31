@@ -176,8 +176,13 @@ def is_cloud(build_dir: str) -> bool:
 
 
 def is_disabled(build_dir: str) -> bool:
-    """EL8, disabled 2026-12-10: kept for by-hand builds, built by no keyword."""
-    return Path(build_dir).name in ("8-cloud", "8-iso")
+    """Kept for by-hand builds, built by no keyword.
+
+    EL8 (disabled 2026-12-10) and every RHEL release (disabled 2026-12-31: the
+    Red Hat Developer subscription expired, and a RHEL build cannot register).
+    """
+    p = Path(build_dir)
+    return p.name in ("8-cloud", "8-iso") or p.parent.name == "rhel"
 
 
 def resolve_targets(target: str | None) -> list[str]:
@@ -208,7 +213,7 @@ def resolve_targets(target: str | None) -> list[str]:
         return []
 
     build_dirs = list_build_dirs()
-    # EL8 is disabled: no keyword builds it. Naming the directory still does.
+    # EL8 and RHEL are disabled: no keyword builds them. Naming the directory still does.
     linux = [d for d in build_dirs if is_linux(d) and not is_disabled(d)]
 
     if target in ("all", "cloud"):

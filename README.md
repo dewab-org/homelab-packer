@@ -84,8 +84,6 @@ serially, so every badge above reflects the weekly run too.
 
 | Template | Build → test |
 | --- | --- |
-| RHEL 9 cloud | [![template-rhel-9-cloud](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-9-cloud.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-9-cloud.yml) |
-| RHEL 10 cloud | [![template-rhel-10-cloud](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-10-cloud.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-10-cloud.yml) |
 | Rocky 9 cloud | [![template-rocky-9-cloud](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-9-cloud.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-9-cloud.yml) |
 | Rocky 10 cloud | [![template-rocky-10-cloud](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-10-cloud.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-10-cloud.yml) |
 | Ubuntu 24.04 cloud | [![template-ubuntu-24.04-cloud](https://github.com/dewab-org/homelab-packer/actions/workflows/template-ubuntu-24.04-cloud.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-ubuntu-24.04-cloud.yml) |
@@ -115,6 +113,23 @@ just run `./build.py builds/linux/<os>/<ver>-iso` locally.
 | Rocky 9 ISO | [![template-rocky-9-iso](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-9-iso.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-9-iso.yml) |
 | Rocky 10 ISO | [![template-rocky-10-iso](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-10-iso.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rocky-10-iso.yml) |
 | Ubuntu 24.04 ISO | [![template-ubuntu-24.04-iso](https://github.com/dewab-org/homelab-packer/actions/workflows/template-ubuntu-24.04-iso.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-ubuntu-24.04-iso.yml) |
+
+### Red Hat — disabled 2026-12-31
+
+The Red Hat Developer subscription expired, so RHEL cannot register during a build
+and nothing builds it: not on push, not in the weekly fan-out, and no `build.py`
+keyword (`all`, `cloud`, `linux`) includes it. Both cloud pipelines are
+`gh workflow disable`d (the RHEL ISO pipelines already were), and the RHEL cloud
+templates and bases have been deleted from Proxmox. The build directories are kept: to
+build RHEL again, renew the subscription, update `secret/packer`, enable the
+workflow, bootstrap its base
+(`builds/linux/common/scripts/bootstrap-cloud-bases.py --only rhel-<ver>-cloud-base`)
+and dispatch it, or run `./build.py builds/linux/rhel/<ver>-cloud`.
+
+| Template | Build → test (disabled) |
+| --- | --- |
+| RHEL 9 cloud | [![template-rhel-9-cloud](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-9-cloud.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-9-cloud.yml) |
+| RHEL 10 cloud | [![template-rhel-10-cloud](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-10-cloud.yml/badge.svg)](https://github.com/dewab-org/homelab-packer/actions/workflows/template-rhel-10-cloud.yml) |
 
 ### EL8 — disabled 2026-12-10
 
@@ -199,7 +214,7 @@ CI follows the same rule. Pushes are handled by the per-template pipelines
 inputs*, so a change rebuilds just the affected cloud template(s) — never the
 ISO builds (there are no ISO pipelines) and never on docs (`.md`). The
 `build-templates` is the weekly/manual fan-out that re-runs every active
-per-template pipeline serially (drift detection) — the five Linux cloud builds
+per-template pipeline serially (drift detection) — the three Linux cloud builds
 and the four Windows ISO builds — and since 2026-09-12 it also owns pushes to
 SHARED inputs, dispatching only the pipelines a change can affect. The Linux
 `template-*-iso` pipelines are by-hand only and disabled; the Windows ISO
