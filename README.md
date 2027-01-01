@@ -279,6 +279,18 @@ code. In a build the role leaves out `AllowUsers` (a clone's users come from
 cloud-init) and the role-dependent sysctls (forwarding, rp_filter, accept_ra);
 the deployed host's own run sets those.
 
+The same pin also fetches `ssh_user_ca` (ADR-0013). `builds/linux/ansible/tasks/ssh_user_ca.yml`
+runs it from `common_cleanup.yml`, before the SCAP baseline and before host keys
+are removed, so every template trusts the step-ca SSH **user** CA: the CA public
+key, `/etc/ssh/principals/<user>` files for `dwhicker` and `heimdall`, and
+`sshd_config.d/50-step-user-ca.conf`. `ssh_user_ca_require_accounts: false`,
+because cloud-init creates those accounts on the clone, and the build fails if
+the drop-in is missing. It never touches `authorized_keys`, and the host
+certificate is not baked in (host keys regenerate per clone; AWX signs them
+afterwards). Ubuntu builds use their own playbook and do not get the role. To
+change the CA key or principals, change the role in awx-automations and move
+the pin in `awx-automations-roles.yml`.
+
 - **CI** reads a read-only deploy key from Vault (`secret/packer`
   `AWX_AUTOMATIONS_DEPLOY_KEY`) into a file, never an env var.
 - **Local builds** use your own GitHub SSH access.
